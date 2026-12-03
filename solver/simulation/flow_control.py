@@ -179,9 +179,14 @@ def update_naca_angle(self, angle_of_attack: float, recompute: bool = True, clea
             jax.clear_caches()
         
         self.mask = self._compute_mask()
-        # Apply mask to velocity fields
-        self.u = self.u * self.mask
-        self.v = self.v * self.mask
+        # Apply mask to velocity fields (MAC: u and v are on faces, so interpolate the cell mask)
+        if getattr(self.sim_params, 'grid_type', 'collocated') == 'mac':
+            from ..operators_mac import interpolate_to_x_face, interpolate_to_y_face
+            self.u = self.u * interpolate_to_x_face(self.mask)
+            self.v = self.v * interpolate_to_y_face(self.mask)
+        else:
+            self.u = self.u * self.mask
+            self.v = self.v * self.mask
     
     if self.sim_params.flow_type == 'von_karman':
         self.u = self.u.at[0, :].set(self.flow.U_inf)

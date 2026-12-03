@@ -266,7 +266,9 @@ class SimulationParams:
     max_cfl: float = 0.15  # maximum CFL number (reduced from 0.3 for stability at high Re)
     adaptive_dt: bool = False  # CFL-based adaptive timestep (physics-based, no PID feedback loop)
     fixed_dt: float = 1e-4  # User-specified fixed timestep (reduced to 1e-4 for divergence reduction)
-    pressure_solver: str = 'multigrid'  # 'cg', 'fft', 'multigrid', 'sor_masked', 'cg_masked' (CG not implemented)
+    # Default 'fft': exact direct solve of the discrete pressure equation, and the fastest option.
+    # With 5 V-cycles, 'multigrid' does not converge and damps the cylinder lift amplitude by ~50%.
+    pressure_solver: str = 'fft'  # 'cg', 'fft', 'multigrid', 'sor_masked', 'cg_masked' (CG not implemented)
     sor_omega: float = 1.5  # SOR relaxation parameter
     pressure_max_iter: int = 50  # max iterations for iterative solvers (reduced for CG performance)
     pressure_tolerance: float = 1e-10  # tolerance for early stopping (tightened for high Re stability)
@@ -275,7 +277,9 @@ class SimulationParams:
     flow_type: str = 'von_karman'  # 'von_karman', 'lid_driven_cavity', 'taylor_green'
     dt_min: float = 5e-4  # Minimum timestep (increased to prevent solver instability at small dt)
     dt_max: float = 0.01   # Maximum timestep
-    grid_type: str = 'collocated'  # 'collocated' or 'mac' (staggered grid)
+    # Default 'mac': div(grad p) is the compact Laplacian, so the projection is consistent. The collocated
+    # projection over-predicts the cylinder lift amplitude by ~20% (Re=100 validation).
+    grid_type: str = 'mac'  # 'collocated' or 'mac' (staggered grid)
 
     # NACA airfoil parameters
     obstacle_type: str = 'naca_airfoil'  # 'cylinder', 'naca_airfoil', 'cow', or 'three_cylinder_array'

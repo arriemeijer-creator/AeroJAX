@@ -365,7 +365,8 @@ class FlowManager:
             
             # Verify the arrays have correct dimensions
             if hasattr(self.solver, 'u') and hasattr(self.solver, 'v'):
-                if self.solver.u.shape != (actual_nx, actual_ny):
+                mac = getattr(self.solver.sim_params, 'grid_type', 'collocated') == 'mac'
+                if self.solver.u.shape != ((actual_nx + 1, actual_ny) if mac else (actual_nx, actual_ny)):
                     print(f"ERROR: Arrays still have wrong shape after reinitialization!")
             
             # Update NACA chord range based on domain size

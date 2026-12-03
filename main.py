@@ -187,6 +187,7 @@ class BaselineViewerRefactored(QMainWindow, ParameterHandlers, DisplayManager, F
                 'convection_scheme': self.solver.sim_params.convection_scheme,
                 'limiter': self.solver.sim_params.limiter,
                 'pressure_solver': self.solver.sim_params.pressure_solver,
+                'grid_type': self.solver.sim_params.grid_type,
                 'fixed_dt': self.solver.sim_params.fixed_dt,
                 'adaptive_dt': False,  # Force disabled to prevent dt mismatch
                 'use_les': self.solver.sim_params.use_les,
@@ -653,6 +654,10 @@ class BaselineViewerRefactored(QMainWindow, ParameterHandlers, DisplayManager, F
         self.control_panel.dt_spinbox.setValue(self.solver.dt)
         if hasattr(self.control_panel, 'pressure_solver_combo'):
             self.control_panel.pressure_solver_combo.setCurrentText(self.solver.sim_params.pressure_solver)
+        if hasattr(self.control_panel, 'grid_type_combo'):
+            idx = self.control_panel.grid_type_combo.findData(getattr(self.solver.sim_params, 'grid_type', 'mac'))
+            if idx >= 0:
+                self.control_panel.grid_type_combo.setCurrentIndex(idx)
         
         # Sync solver's enable_scalar_update with initial dye checkbox state
         if hasattr(self.solver, 'enable_scalar_update'):
@@ -750,11 +755,14 @@ class BaselineViewerRefactored(QMainWindow, ParameterHandlers, DisplayManager, F
     def start_simulation(self) -> None:
         """Begin or resume the fluid simulation."""
         try:
-            # If we're paused, just resume
-            if self.is_paused:
+            # If we're paused and the worker still runs, just resume. A parameter change while
+            # paused (Re, flow type, ...) stops the worker; then a resume does nothing, so start again.
+            worker = self.sim_controller.simulation_worker
+            if self.is_paused and worker is not None and getattr(worker, 'running', False):
                 self.sim_controller.resume_simulation()
                 self.is_paused = False
             else:
+                self.is_paused = False
                 # Start new simulation (start_simulation handles worker cleanup)
                 self.sim_controller.start_simulation({
                     'data_ready': self.handle_simulation_data,
@@ -837,6 +845,7 @@ class BaselineViewerRefactored(QMainWindow, ParameterHandlers, DisplayManager, F
             convection_scheme=ic['simulation'].get('convection_scheme', 'tvd'),
             limiter=ic['simulation'].get('limiter', 'van_leer'),
             pressure_solver=ic['simulation']['pressure_solver'],
+            grid_type=ic['simulation'].get('grid_type', 'mac'),
             fixed_dt=ic['simulation']['fixed_dt'],
             adaptive_dt=False,  # Force disabled to prevent overriding fixed dt
             use_les=ic['simulation']['use_les'],
