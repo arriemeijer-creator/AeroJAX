@@ -86,13 +86,11 @@ def vorticity_staggered(u: jnp.ndarray, v: jnp.ndarray, dx: float, dy: float) ->
     Compute vorticity on staggered grid.
     Returns vorticity at cell centers (nx, ny).
     """
-    # Interpolate u to cell centers for dv/dx
+    # Cell-centre velocities, then the curl dv/dx - du/dy with central differences
     u_center = 0.5 * (u[1:, :] + u[:-1, :])
-    dv_dx = (jnp.roll(u_center, -1, axis=0) - jnp.roll(u_center, 1, axis=0)) / (2.0 * dx)
-    
-    # Interpolate v to cell centers for du/dy
     v_center = 0.5 * (v[:, 1:] + v[:, :-1])
-    du_dy = (jnp.roll(v_center, -1, axis=1) - jnp.roll(v_center, 1, axis=1)) / (2.0 * dy)
+    dv_dx = (jnp.roll(v_center, -1, axis=0) - jnp.roll(v_center, 1, axis=0)) / (2.0 * dx)
+    du_dy = (jnp.roll(u_center, -1, axis=1) - jnp.roll(u_center, 1, axis=1)) / (2.0 * dy)
     
     return dv_dx - du_dy
 
@@ -104,13 +102,12 @@ def vorticity_nonperiodic_staggered(u: jnp.ndarray, v: jnp.ndarray, dx: float, d
     """
     # Interpolate u to cell centers
     u_center = 0.5 * (u[1:, :] + u[:-1, :])
-    u_padded = jnp.pad(u_center, ((1, 1), (0, 0)), mode='edge')
-    dv_dx = (u_padded[2:, :] - u_padded[:-2, :]) / (2.0 * dx)
-    
-    # Interpolate v to cell centers
     v_center = 0.5 * (v[:, 1:] + v[:, :-1])
-    v_padded = jnp.pad(v_center, ((0, 0), (1, 1)), mode='edge')
-    du_dy = (v_padded[:, 2:] - v_padded[:, :-2]) / (2.0 * dy)
+    # Curl dv/dx - du/dy (edge padding gives one-sided differences at the boundaries)
+    v_padded = jnp.pad(v_center, ((1, 1), (0, 0)), mode='edge')
+    dv_dx = (v_padded[2:, :] - v_padded[:-2, :]) / (2.0 * dx)
+    u_padded = jnp.pad(u_center, ((0, 0), (1, 1)), mode='edge')
+    du_dy = (u_padded[:, 2:] - u_padded[:, :-2]) / (2.0 * dy)
     
     return dv_dx - du_dy
 

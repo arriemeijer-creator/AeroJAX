@@ -132,12 +132,15 @@ def set_obstacle_type(self, obstacle_type: str, **kwargs):
     
     self.mask = self._compute_mask()
     # Reset velocity fields to inflow velocity before applying new mask
-    # This prevents old mask zeros from persisting when multiplying by new mask
-    self.u = self.u.at[:].set(self.flow.U_inf)
-    self.v = self.v.at[:].set(0.0)
-    # Apply mask to velocity fields immediately
-    self.u = self.u * self.mask
-    self.v = self.v * self.mask
+    # This prevents old mask zeros from persisting when multiplying by new mask.
+    # On the MAC grid the face velocities take the mask interpolated to their faces.
+    if getattr(self.sim_params, 'grid_type', 'collocated') == 'mac':
+        from ..operators_mac import interpolate_to_x_face, interpolate_to_y_face
+        mask_u, mask_v = interpolate_to_x_face(self.mask), interpolate_to_y_face(self.mask)
+    else:
+        mask_u = mask_v = self.mask
+    self.u = jnp.full_like(self.u, self.flow.U_inf) * mask_u
+    self.v = jnp.zeros_like(self.v) * mask_v
     
     # Force adaptive_dt=False to prevent dt mismatch
     self.sim_params.adaptive_dt = False

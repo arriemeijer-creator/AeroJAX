@@ -459,8 +459,13 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
             nu_total_v = nu
         else:
             # Interpolate nu_sgs to face locations
-            nu_sgs_u = interpolate_to_x_face(nu_sgs)
-            nu_sgs_v = interpolate_to_y_face(nu_sgs)
+            if periodic:
+                # Both copies of a seam face take the average of the last and the first cell
+                nu_sgs_u = close_seam(0.5 * (nu_sgs + jnp.roll(nu_sgs, 1, axis=0)), 0)
+                nu_sgs_v = close_seam(0.5 * (nu_sgs + jnp.roll(nu_sgs, 1, axis=1)), 1)
+            else:
+                nu_sgs_u = interpolate_to_x_face(nu_sgs)
+                nu_sgs_v = interpolate_to_y_face(nu_sgs)
             nu_total_u = nu + nu_sgs_u
             nu_total_v = nu + nu_sgs_v
 

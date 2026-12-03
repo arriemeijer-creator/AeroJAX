@@ -361,9 +361,19 @@ def get_step_jit(self):
            self.grid.dx, self.grid.dy, fast_mode, grid_type,
            float(self.flow.nu), float(self.flow.U_inf), conv['convection_scheme'], conv['limiter'],
            bool(getattr(self.sim_params, 'stage_projection', False)), bool(getattr(self, 'slip_walls', True)),
-           float(getattr(self, 'nu_hyper_ratio', 0.0)))
+           float(getattr(self, 'nu_hyper_ratio', 0.0)),
+           self.sim_params.flow_type, bool(self.sim_params.use_les), self.sim_params.les_model,
+           float(self.sim_params.smagorinsky_constant), float(getattr(self.sim_params, 'brinkman_eta', 0.01)),
+           int(self.sim_params.multigrid_v_cycles), float(self.sim_params.pressure_tolerance))
     
     if key not in self._jit_cache:
-        self._jit_cache[key] = jax.jit(self._step)
+        if grid_type == 'mac' and self.sim_params.pressure_solver not in ('fft', 'multigrid', 'nn'):
+            print(f"WARNING: the MAC grid has no '{self.sim_params.pressure_solver}' pressure solver; "
+                  f"it uses multigrid (select fft or multigrid)")
+        # A new function object per key: jax.jit caches traces by function, and the bound method
+        # self._step compares equal for every key, so a new key must not share its trace cache.
+        def step(u, v, mask, dt):
+            return self._step(u, v, mask, dt)
+        self._jit_cache[key] = jax.jit(step)
     
     return self._jit_cache[key]

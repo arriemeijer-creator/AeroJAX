@@ -66,12 +66,15 @@ def _initialize_taylor_green_flow(self):
     if self.sim_params.grid_type == 'mac':
         # Periodic MAC grid: nx x ny cells of size dx = lx/nx, dy = ly/ny. u lives on the x-faces
         # x = i*dx (i = 0..nx, face nx is face 0 again) at y = (j+1/2)*dy; v on the y-faces.
-        # Use the exact face values, so the initial field is discretely periodic.
+        # The face velocities are differences of the stream function psi = sin(x) sin(y) at the cell
+        # corners, thus the discrete divergence is zero also when dx != dy. The factor 1/sqrt(sx*sy)
+        # (sx = sin(dx/2)/(dx/2)) makes the values equal to the exact face values when dx == dy.
         nx, ny, dx, dy = self.grid.nx, self.grid.ny, self.grid.dx, self.grid.dy
-        x_f, y_c = jnp.arange(nx + 1) * dx, (jnp.arange(ny) + 0.5) * dy
-        x_c, y_f = (jnp.arange(nx) + 0.5) * dx, jnp.arange(ny + 1) * dy
-        self.u = self.flow.U_inf * jnp.sin(x_f)[:, None] * jnp.cos(y_c)[None, :]
-        self.v = -self.flow.U_inf * jnp.cos(x_c)[:, None] * jnp.sin(y_f)[None, :]
+        x_f, y_f = jnp.arange(nx + 1) * dx, jnp.arange(ny + 1) * dy
+        sx, sy = jnp.sin(dx / 2) / (dx / 2), jnp.sin(dy / 2) / (dy / 2)
+        psi = self.flow.U_inf * jnp.sin(x_f)[:, None] * jnp.sin(y_f)[None, :] / jnp.sqrt(sx * sy)
+        self.u = (psi[:, 1:] - psi[:, :-1]) / dy        # (nx+1, ny):  dpsi/dy
+        self.v = -(psi[1:, :] - psi[:-1, :]) / dx       # (nx, ny+1): -dpsi/dx
     else:
         # Collocated grid
         self.u = self.flow.U_inf * jnp.sin(X) * jnp.cos(Y)
