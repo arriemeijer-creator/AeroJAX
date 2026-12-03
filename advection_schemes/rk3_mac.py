@@ -467,15 +467,16 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         u2 = (u + dt * k1u) / (1 + dt * chi_u / eta_safe)
         v2 = (v + dt * k1v) / (1 + dt * chi_v / eta_safe)
         
+        # SSP-RK3: u3 = 3/4 u + 1/4 (u2 + dt k2), u_new = 1/3 u + 2/3 (u3 + dt k3)
         k2u, k2v = compute_rhs_explicit_mac(u2, v2)
-        u_star = u + dt * k2u
-        v_star = v + dt * k2v
+        u_star = u2 + dt * k2u
+        v_star = v2 + dt * k2v
         u3 = (0.75 * u + 0.25 * u_star) / (1 + dt * chi_u / eta_safe)
         v3 = (0.75 * v + 0.25 * v_star) / (1 + dt * chi_v / eta_safe)
-        
+
         k3u, k3v = compute_rhs_explicit_mac(u3, v3)
-        u_star = u + dt * k3u
-        v_star = v + dt * k3v
+        u_star = u3 + dt * k3u
+        v_star = v3 + dt * k3v
         u_new = ((1/3) * u + (2/3) * u_star) / (1 + dt * chi_u / eta_safe)
         v_new = ((1/3) * v + (2/3) * v_star) / (1 + dt * chi_v / eta_safe)
         # Hard mask zeroing: force velocities to zero inside solid (chi > 0.5)
