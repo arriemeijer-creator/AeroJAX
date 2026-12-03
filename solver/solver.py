@@ -55,6 +55,8 @@ def differentiable_rollout(initial_state: SimState, mask: jnp.ndarray, params: d
     weno_epsilon = params.get('weno_epsilon', 1e-6)
     eps = params.get('eps', 0.01)
     adaptive_dt = params.get('adaptive_dt', False)
+    convection_scheme = params.get('convection_scheme', 'tvd')
+    limiter = params.get('limiter', 'van_leer')
     
     def step(carry, _):
         state = carry
@@ -65,7 +67,8 @@ def differentiable_rollout(initial_state: SimState, mask: jnp.ndarray, params: d
             state, mask, sdf=sdf, dx=dx, dy=dy, nu=nu, U_inf=U_inf,
             use_les=use_les, smagorinsky_constant=smagorinsky_constant,
             weno_epsilon=weno_epsilon, eps=eps, adaptive_dt=adaptive_dt,
-            nn_pressure_model=nn_model
+            nn_pressure_model=nn_model,
+            convection_scheme=convection_scheme, limiter=limiter
         )
         return new_state, (new_state.u, new_state.v)
     

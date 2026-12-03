@@ -118,6 +118,7 @@ class StateIO:
                 'solver_type': solver.sim_params.solver_type,
                 'advection_scheme': solver.sim_params.advection_scheme,
                 'limiter': solver.sim_params.limiter,
+                'convection_scheme': solver.sim_params.convection_scheme,
                 'weno_epsilon': solver.sim_params.weno_epsilon,
                 'max_cfl': solver.sim_params.max_cfl,
                 'adaptive_dt': solver.sim_params.adaptive_dt,
@@ -266,6 +267,9 @@ class StateIO:
         for key, value in simulation_params.items():
             if hasattr(solver.sim_params, key):
                 setattr(solver.sim_params, key, value)
+        # Checkpoints from before convection_scheme existed used first-order upwind
+        if 'convection_scheme' not in simulation_params:
+            solver.sim_params.convection_scheme = 'upwind1'
         
         # Restore fields (convert back to JAX arrays)
         solver.u = jnp.array(sim_state['u'])

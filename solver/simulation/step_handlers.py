@@ -316,9 +316,12 @@ def get_step_jit(self):
     """Get cached JIT function"""
     fast_mode = getattr(self.sim_params, 'fast_mode', False)
     grid_type = self.sim_params.grid_type
+    # _step reads these values at trace time, so they must be part of the key
+    conv = _convection_args(self)
     key = (self.sim_params.advection_scheme, self.sim_params.pressure_solver,
            self.sim_params.pressure_max_iter, self.grid.nx, self.grid.ny,
-           self.grid.dx, self.grid.dy, fast_mode, grid_type)
+           self.grid.dx, self.grid.dy, fast_mode, grid_type,
+           float(self.flow.nu), float(self.flow.U_inf), conv['convection_scheme'], conv['limiter'])
     
     if key not in self._jit_cache:
         self._jit_cache[key] = jax.jit(self._step)

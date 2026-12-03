@@ -16,10 +16,12 @@ SCHEMES = ('upwind1', 'upwind2', 'central', 'tvd')
 LIMITERS = ('van_leer', 'minmod')
 
 
-def resolve_scheme(scheme: str, Re: float, auto_re_max: float = 1000.0) -> str:
+def resolve_scheme(scheme: str, Re=None, auto_re_max: float = 1000.0) -> str:
     """Map 'auto' to a concrete scheme: central for Re <= auto_re_max, else first-order upwind."""
     if scheme == 'auto':
-        return 'central' if Re <= auto_re_max else 'upwind1'
+        if Re is None:
+            raise ValueError("convection_scheme='auto' needs the Reynolds number; resolve it before the call")
+        return 'central' if float(Re) <= auto_re_max else 'upwind1'
     if scheme not in SCHEMES:
         raise ValueError(f"unknown convection_scheme {scheme!r}; use one of {SCHEMES + ('auto',)}")
     return scheme

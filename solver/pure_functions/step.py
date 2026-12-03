@@ -46,7 +46,10 @@ except ImportError:
 from .dt_controller import update_dt_pure
 
 
-@jax.jit(static_argnames=['flow_type', 'advection_scheme', 'pressure_solver', 'les_model', 'limiter', 'use_les', 'v_cycles', 'fast_mode', 'grid_type', 'verbose'])
+from advection_schemes.convection import resolve_scheme
+
+
+@jax.jit(static_argnames=['flow_type', 'advection_scheme', 'pressure_solver', 'les_model', 'limiter', 'use_les', 'v_cycles', 'fast_mode', 'grid_type', 'verbose', 'convection_scheme'])
 def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx: float, dy: float,
                nu: float, U_inf: float, use_les: bool = False,
                smagorinsky_constant: float = 0.1, weno_epsilon: float = 1e-6,
@@ -57,13 +60,14 @@ def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx
                advection_scheme: str = 'rk3',
                pressure_solver: str = 'multigrid',
                les_model: str = 'smagorinsky',
-               limiter: str = 'minmod',
+               limiter: str = 'van_leer',
                v_cycles: int = 1,
                fast_mode: bool = False,
                brinkman_eta: float = 0.005,
                grid_type: str = 'collocated',
                verbose: bool = False,
-               nn_pressure_model=None) -> SimState:
+               nn_pressure_model=None,
+               convection_scheme: str = 'tvd') -> SimState:
     """Pure JAX-compatible step function that accepts and returns SimState
     
     Args:
@@ -85,7 +89,9 @@ def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx
         advection_scheme: Advection scheme ('rk3', etc.)
         pressure_solver: Pressure solver ('multigrid', 'cg', 'fft', 'jacobi', 'nn')
         les_model: LES model ('smagorinsky', 'dynamic_smagorinsky')
-        limiter: Flux limiter
+        limiter: Flux limiter for convection_scheme='tvd' ('van_leer' or 'minmod')
+        convection_scheme: 'upwind1', 'upwind2', 'central' or 'tvd' ('auto' is not allowed here:
+            nu is traced, so resolve it with advection_schemes.convection.resolve_scheme first)
         v_cycles: Number of V-cycles for multigrid
         fast_mode: Whether to use fast mode optimizations
         brinkman_eta: Brinkman penalization parameter
@@ -127,7 +133,8 @@ def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx
         u_star, v_star = rk_step_unified_mac(u, v, dt, nu, dx, dy, mask, U_inf=U_inf,
                                              nu_sgs=nu_sgs_field, nu_hyper_ratio=0.0, slip_walls=True,
                                              fast_mode=fast_mode, brinkman_eta=brinkman_eta,
-                                             flow_type=flow_type)
+                                             flow_type=flow_type,
+                                             convection_scheme=resolve_scheme(convection_scheme), limiter=limiter)
         from solver.operators_mac import divergence_staggered, divergence_nonperiodic_staggered
         
         # Apply explicit inlet BC enforcement before divergence computation
@@ -173,7 +180,8 @@ def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx
         u_star, v_star = rk_step_unified(u, v, dt, nu_total, dx, dy, mask, sdf=sdf, U_inf=U_inf,
                                          nu_sgs=None, nu_hyper_ratio=0.0, slip_walls=True,
                                          fast_mode=fast_mode, brinkman_eta=brinkman_eta,
-                                         flow_type=flow_type)
+                                         flow_type=flow_type,
+                                         convection_scheme=resolve_scheme(convection_scheme), limiter=limiter)
         # Apply explicit inlet BC enforcement before divergence computation
         if flow_type == 'von_karman':
             # Apply inlet BC

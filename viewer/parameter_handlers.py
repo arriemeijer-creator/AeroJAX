@@ -135,8 +135,6 @@ class ParameterHandlers:
             if not self.solver.flow.constraints.lock_Re:
                 self.control_panel.re_input.setValue(int(self.solver.flow.Re))
 
-            self.solver._step_jit = self.solver.get_step_jit()
-
             # Restore LES settings that were preserved
             self.solver.sim_params.use_les = current_use_les
             self.solver.sim_params.les_model = current_les_model
@@ -147,6 +145,10 @@ class ParameterHandlers:
             self.solver.flow.nu = new_nu
             self.solver.flow.Re = new_Re
             self.solver.flow.L_char = L
+
+            # Select the compiled step after the flow update: the step uses nu, U and the
+            # Re-dependent convection scheme as trace-time constants
+            self.solver._step_jit = self.solver.get_step_jit()
 
             # Suggest grid refinement for high Re
             if new_Re > 15000 and self.solver.grid.nx < 1024:

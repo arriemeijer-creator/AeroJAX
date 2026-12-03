@@ -276,11 +276,6 @@ class SimulationParams:
     dt_min: float = 5e-4  # Minimum timestep (increased to prevent solver instability at small dt)
     dt_max: float = 0.01   # Maximum timestep
     grid_type: str = 'collocated'  # 'collocated' or 'mac' (staggered grid)
-    # Discretization of the normal advection terms u du/dx, v dv/dy (advection_schemes/convection.py):
-    # 'upwind1', 'upwind2', 'central', 'tvd' (uses `limiter`: 'van_leer' or 'minmod'), or
-    # 'auto' (central for Re <= 1000, else upwind1). 'tvd' with van Leer: within 3% of LBM references
-    # for the Re=100 cylinder and stable up to Re=1e5; 'central' diverges at Re >= 1e4.
-    convection_scheme: str = 'tvd'
 
     # NACA airfoil parameters
     obstacle_type: str = 'naca_airfoil'  # 'cylinder', 'naca_airfoil', 'cow', or 'three_cylinder_array'
@@ -309,6 +304,14 @@ class SimulationParams:
     
     # Brinkman penalization for soft IBM (reduces upstream reflections)
     brinkman_eta: float = 1e-4  # Penalization parameter (smaller = stiffer) - appropriate for solid obstacles with implicit treatment
+
+    # Discretization of the normal advection terms u du/dx, v dv/dy (advection_schemes/convection.py):
+    # 'upwind1', 'upwind2', 'central', 'tvd' (uses `limiter`: 'van_leer' or 'minmod'), or
+    # 'auto' (central for Re <= 1000, else upwind1). Cylinder at Re=100, 20 cells per D: with MAC + fft,
+    # 'tvd' (van Leer) is within 3% of OpenLB/FluidX3D for Cd, Cl amplitude and St; collocated + fft and
+    # collocated + multigrid stay 22% and 53% off in Cl amplitude for every scheme (projection and
+    # pressure-solve errors). 'tvd' was stable up to Re=1e5; 'central' diverged at Re >= 1e4.
+    convection_scheme: str = 'tvd'
 
 
 def get_re_parameters(Re: float, grid_nx: int = 512) -> dict:

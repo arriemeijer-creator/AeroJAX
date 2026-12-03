@@ -56,6 +56,7 @@ rho = 1.0  # Fluid density
 
 def step_pure_profiled(self, u, v, p, dt, iteration):
     """Non-JIT version of step_pure for detailed profiling of internal operations"""
+    from .step_handlers import _convection_args
     mask = self.mask
     dx, dy = self.grid.dx, self.grid.dy
     nu = self.flow.nu
@@ -95,13 +96,13 @@ def step_pure_profiled(self, u, v, p, dt, iteration):
         u_star, v_star = rk_step_unified_mac(u, v, dt, nu, dx, dy, mask, U_inf=U_inf,
                                              nu_sgs=nu_sgs_field, nu_hyper_ratio=0.0, slip_walls=True,
                                              fast_mode=fast_mode, brinkman_eta=brinkman_eta,
-                                             flow_type=flow_type)
+                                             flow_type=flow_type, **_convection_args(self))
     else:
         from advection_schemes.rk3_simple_new import rk_step_unified
         u_star, v_star = rk_step_unified(u, v, dt, nu_total, dx, dy, mask, sdf=self.sdf, U_inf=U_inf,
                                          nu_sgs=None, nu_hyper_ratio=0.0, slip_walls=True,
                                          fast_mode=fast_mode, brinkman_eta=brinkman_eta,
-                                         flow_type=flow_type)
+                                         flow_type=flow_type, **_convection_args(self))
     timing['advection'] = time.time() - t0
     
     # Divergence

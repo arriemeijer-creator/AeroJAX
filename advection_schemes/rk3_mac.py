@@ -333,6 +333,23 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
             v_field = v_field.at[:, -1].set(0.0)
         return u_field, v_field
 
+    def upwind_weight(vel):
+        """Weight of the derivative for flow in the +direction. upwind1 keeps the legacy smooth
+        tanh blend; the higher-order schemes select by the velocity sign (the blend would add a
+        downwind part and break the TVD bound at small velocities)."""
+        if convection_scheme == 'upwind1':
+            return 0.5 * (1 + jnp.tanh(vel / 0.05))
+        return (vel > 0).astype(vel.dtype)
+
+    def periodic_derivatives(f, h, axis):
+        """One-sided derivatives on a periodic face array whose first and last faces are the same
+        physical face: compute on the unique faces, then copy the seam value to the last face."""
+        n = f.shape[axis] - 1
+        d_pos, d_neg = one_sided_derivatives(jnp.take(f, jnp.arange(n), axis=axis), h, axis,
+                                             convection_scheme, limiter, 'wrap')
+        close = lambda d: jnp.concatenate([d, jnp.take(d, jnp.arange(1), axis=axis)], axis=axis)
+        return close(d_pos), close(d_neg)
+
     def upwind_advection_face_periodic(u_in, v_in):
         """Compute advection directly on faces for periodic boundaries
         Uses BC-compliant fields and proper padding for stability.
@@ -347,8 +364,8 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         u_at_v = interpolate_u_to_v_face(u_work)
         
         # u-momentum advection with proper padding
-        du_dx_back, du_dx_fwd = one_sided_derivatives(u_work, dx, 0, convection_scheme, limiter, 'wrap')
-        alpha_u = 0.5 * (1 + jnp.tanh(u_work / 0.05))
+        du_dx_back, du_dx_fwd = periodic_derivatives(u_work, dx, 0)
+        alpha_u = upwind_weight(u_work)
         adv_u_x = u_work * (alpha_u * du_dx_back + (1 - alpha_u) * du_dx_fwd)
         
         # v*du/dy term - compute gradient at u-faces
@@ -358,8 +375,8 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         adv_u_face = adv_u_x + adv_u_y
         
         # v-momentum advection with proper padding
-        dv_dy_back, dv_dy_fwd = one_sided_derivatives(v_work, dy, 1, convection_scheme, limiter, 'wrap')
-        alpha_v = 0.5 * (1 + jnp.tanh(v_work / 0.05))
+        dv_dy_back, dv_dy_fwd = periodic_derivatives(v_work, dy, 1)
+        alpha_v = upwind_weight(v_work)
         adv_v_y = v_work * (alpha_v * dv_dy_back + (1 - alpha_v) * dv_dy_fwd)
         
         # u*dv/dx term - compute gradient at v-faces
@@ -385,7 +402,7 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         
         # u-momentum advection with proper padding
         du_dx_back, du_dx_fwd = one_sided_derivatives(u_work, dx, 0, convection_scheme, limiter, 'edge')
-        alpha_u = 0.5 * (1 + jnp.tanh(u_work / 0.05))
+        alpha_u = upwind_weight(u_work)
         adv_u_x = u_work * (alpha_u * du_dx_back + (1 - alpha_u) * du_dx_fwd)
         
         # v*du/dy term - compute gradient at u-faces
@@ -399,7 +416,7 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         
         # v-momentum advection with proper padding
         dv_dy_back, dv_dy_fwd = one_sided_derivatives(v_work, dy, 1, convection_scheme, limiter, 'edge')
-        alpha_v = 0.5 * (1 + jnp.tanh(v_work / 0.05))
+        alpha_v = upwind_weight(v_work)
         adv_v_y = v_work * (alpha_v * dv_dy_back + (1 - alpha_v) * dv_dy_fwd)
         
         # u*dv/dx term - compute gradient at v-faces with proper shape

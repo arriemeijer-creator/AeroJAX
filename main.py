@@ -184,6 +184,8 @@ class BaselineViewerRefactored(QMainWindow, ParameterHandlers, DisplayManager, F
                 'naca_chord': getattr(self.solver.sim_params, 'naca_chord', 2.0),
                 'naca_angle': getattr(self.solver.sim_params, 'naca_angle', -10.0),
                 'advection_scheme': self.solver.sim_params.advection_scheme,
+                'convection_scheme': self.solver.sim_params.convection_scheme,
+                'limiter': self.solver.sim_params.limiter,
                 'pressure_solver': self.solver.sim_params.pressure_solver,
                 'fixed_dt': self.solver.sim_params.fixed_dt,
                 'adaptive_dt': False,  # Force disabled to prevent dt mismatch
@@ -832,6 +834,8 @@ class BaselineViewerRefactored(QMainWindow, ParameterHandlers, DisplayManager, F
             naca_chord=ic['simulation']['naca_chord'],
             naca_angle=ic['simulation']['naca_angle'],
             advection_scheme=ic['simulation']['advection_scheme'],
+            convection_scheme=ic['simulation'].get('convection_scheme', 'tvd'),
+            limiter=ic['simulation'].get('limiter', 'van_leer'),
             pressure_solver=ic['simulation']['pressure_solver'],
             fixed_dt=ic['simulation']['fixed_dt'],
             adaptive_dt=False,  # Force disabled to prevent overriding fixed dt
