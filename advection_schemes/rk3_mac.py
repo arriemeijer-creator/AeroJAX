@@ -218,13 +218,14 @@ def rk3_step_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
     return u_new, v_new
 
 
-@jax.jit(static_argnames=('nu_hyper_ratio', 'slip_walls', 'fast_mode', 'flow_type', 'convection_scheme', 'limiter'))
+@jax.jit(static_argnames=('nu_hyper_ratio', 'slip_walls', 'fast_mode', 'flow_type', 'convection_scheme', 'limiter', 'projector'))
 def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
                         dx: float, dy: float, mask: jnp.ndarray, U_inf: float = 1.0,
                         nu_sgs: jnp.ndarray = None, nu_hyper_ratio: float = 0.0,
                         slip_walls: bool = True, fast_mode: bool = False,
                         brinkman_eta: float = 0.01, flow_type: str = 'von_karman',
-                        convection_scheme: str = 'upwind1', limiter: str = 'van_leer') -> Tuple[jnp.ndarray, jnp.ndarray]:
+                        convection_scheme: str = 'upwind1', limiter: str = 'van_leer',
+                        projector=None) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """
     Unified RK2/RK3 step for MAC grid with Brinkman penalization.
     mask: (nx, ny) cell-centered mask
@@ -484,6 +485,8 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         k1u, k1v = compute_rhs_explicit_mac(u, v)
         u2 = (u + dt * k1u) / (1 + dt * chi_u / eta_safe)
         v2 = (v + dt * k1v) / (1 + dt * chi_v / eta_safe)
+        if projector is not None:
+            u2, v2, p1 = projector(u2, v2, dt)
         
         # SSP-RK3: u3 = 3/4 u + 1/4 (u2 + dt k2), u_new = 1/3 u + 2/3 (u3 + dt k3)
         k2u, k2v = compute_rhs_explicit_mac(u2, v2)
@@ -491,6 +494,8 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         v_star = v2 + dt * k2v
         u3 = (0.75 * u + 0.25 * u_star) / (1 + dt * chi_u / eta_safe)
         v3 = (0.75 * v + 0.25 * v_star) / (1 + dt * chi_v / eta_safe)
+        if projector is not None:
+            u3, v3, p2 = projector(u3, v3, 0.25 * dt)
 
         k3u, k3v = compute_rhs_explicit_mac(u3, v3)
         u_star = u3 + dt * k3u
@@ -501,6 +506,11 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         # Use interpolated chi for MAC grid (chi_u for u, chi_v for v)
         u_new = jnp.where(chi_u < 0.5, u_new, 0.0)
         v_new = jnp.where(chi_v < 0.5, v_new, 0.0)
+        if projector is not None:
+            # The projector sets the boundary values (see SimulationParams.stage_projection)
+            u_new, v_new, p3 = projector(u_new, v_new, (2.0 / 3.0) * dt)
+            # Pressure of the whole step: u_new contains dt*(grad p1/6 + grad p2/6 + 2 grad p3/3)
+            return u_new, v_new, p1 / 6.0 + p2 / 6.0 + (2.0 / 3.0) * p3
         u_new, v_new = apply_boundary_conditions_mac(u_new, v_new)
         return u_new, v_new
     
@@ -508,6 +518,8 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         k1u, k1v = compute_rhs_explicit_mac(u, v)
         u_star = (u + dt * k1u) / (1 + dt * chi_u / eta_safe)
         v_star = (v + dt * k1v) / (1 + dt * chi_v / eta_safe)
+        if projector is not None:
+            u_star, v_star, _ = projector(u_star, v_star, dt)
         
         k2u, k2v = compute_rhs_explicit_mac(u_star, v_star)
         u_new = (u + 0.5 * dt * (k1u + k2u)) / (1 + dt * chi_u / eta_safe)
@@ -516,8 +528,13 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         # Use interpolated chi for MAC grid (chi_u for u, chi_v for v)
         u_new = jnp.where(chi_u < 0.5, u_new, 0.0)
         v_new = jnp.where(chi_v < 0.5, v_new, 0.0)
+        if projector is not None:
+            # The projector sets the boundary values (see SimulationParams.stage_projection)
+            u_new, v_new, p2 = projector(u_new, v_new, 0.5 * dt)
+            # u_new contains only 0.5*dt*grad p2, thus the pressure of the whole step is p2 / 2
+            return u_new, v_new, 0.5 * p2
         u_new, v_new = apply_boundary_conditions_mac(u_new, v_new)
         return u_new, v_new
     
-    u_new, v_new = jax.lax.cond(fast_mode, rk2_step, rk3_step)
-    return u_new, v_new
+    # (u, v), or (u, v, p) with a projector
+    return jax.lax.cond(fast_mode, rk2_step, rk3_step)

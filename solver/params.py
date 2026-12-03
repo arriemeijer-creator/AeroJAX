@@ -316,6 +316,12 @@ class SimulationParams:
     # collocated + multigrid stay 22% and 53% off in Cl amplitude for every scheme (projection and
     # pressure-solve errors). 'tvd' was stable up to Re=1e5; 'central' diverged at Re >= 1e4.
     convection_scheme: str = 'tvd'
+    # Project the velocity after every RK stage (3 pressure solves per RK3 step) instead of once
+    # after the last stage. The single projection is only first order in time.
+    # Stage projection is third order in time on the MAC grid (Taylor-Green) and costs about 1.5x
+    # per step. Cylinder Re=100, MAC + fft + tvd, no-slip walls: Cd within 0.7% of FluidX3D and
+    # independent of dt. The collocated grid stays first order (its projection is not exact).
+    stage_projection: bool = False
 
 
 def get_re_parameters(Re: float, grid_nx: int = 512) -> dict:

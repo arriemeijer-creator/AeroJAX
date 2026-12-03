@@ -89,105 +89,114 @@ def _step_collocated(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt
     advection_mask = mask  # Use mask for all flow types including LDC
     
     from advection_schemes.rk3_simple_new import rk_step_unified
-    u_star, v_star = rk_step_unified(u, v, dt, nu_total, dx, dy, advection_mask, sdf=self.sdf, 
+    def project(u_star, v_star, h):
+        """Pressure solve, correction u - h grad p and boundary conditions."""
+        # Divergence
+        if self.sim_params.flow_type == 'von_karman' or self.sim_params.flow_type == 'lid_driven_cavity':
+            div_star = divergence_nonperiodic(u_star, v_star, dx, dy)
+        else:
+            div_star = divergence(u_star, v_star, dx, dy)
+
+        rhs = div_star / h  # Proper scaling for projection method (h: step of this projection)
+
+        # Pressure solve
+        if self.sim_params.pressure_solver == 'nn' and self.nn_pressure_model is not None:
+            # Use learned pressure operator
+            # Check architecture and pass appropriate arguments
+            if hasattr(self, 'nn_pressure_architecture') and self.nn_pressure_architecture in ['NonLinear', 'Advanced']:
+                p = self.nn_pressure_model(rhs, mask, u=u_star, v=v_star)
+            else:
+                p = self.nn_pressure_model(rhs, mask)
+        elif self.sim_params.pressure_solver == 'jacobi':
+            # Use Jacobi solver
+            p = poisson_jacobi(rhs, mask, dx, dy, max_iter=self.sim_params.pressure_max_iter, 
+                              tolerance=self.sim_params.pressure_tolerance, flow_type=self.sim_params.flow_type)
+        elif self.sim_params.pressure_solver == 'cg' and CG_PRESSURE_AVAILABLE:
+            # Use Conjugate Gradient solver
+            p = poisson_cg_solve(rhs, mask, dx, dy, maxiter=self.sim_params.pressure_max_iter, 
+                                tol=self.sim_params.pressure_tolerance, flow_type=self.sim_params.flow_type)
+        elif self.sim_params.pressure_solver == 'fft' and FFT_PRESSURE_AVAILABLE:
+            # Direct DCT/FFT solve (exact, also with obstacles)
+            p = poisson_fft_solve(rhs, mask, dx, dy, flow_type=self.sim_params.flow_type)
+        else:
+            # Use collocated pressure solver
+            p = poisson_multigrid(rhs, mask, dx, dy, v_cycles=self.sim_params.multigrid_v_cycles, 
+                                  flow_type=self.sim_params.flow_type)
+    
+        # Pressure correction
+        if self.sim_params.flow_type == 'von_karman':
+            dp_dx, dp_dy = grad_x_nonperiodic(p, dx), grad_y_nonperiodic(p, dy)
+            # Apply corner smoothing to pressure gradient at inlet
+            ny = p.shape[1]
+            corner_smooth_width = 10
+            dp_dx = dp_dx.at[0, :].set(0.0)  # No pressure gradient at inlet
+            dp_dx = apply_corner_smooth_pressure_gradient(dp_dx, ny, corner_smooth_width)
+        else:
+            dp_dx, dp_dy = grad_x(p, dx), grad_y(p, dy)
+    
+        u_corr = u_star - h * dp_dx
+        v_corr = v_star - h * dp_dy
+
+        # Apply boundary conditions (Brinkman is now integrated into RHS computation)
+        if self.sim_params.flow_type == 'von_karman':
+            # Startup ramp - use cubic (smoothstep) for gentler initial ramp
+            if self.iteration >= self.startup_ramp_steps:
+                inlet_velocity = self.flow.U_inf
+            else:
+                t = self.iteration / self.startup_ramp_steps
+                ramp_factor = 3 * t**2 - 2 * t**3  # Cubic smoothstep (zero derivative at endpoints)
+                inlet_velocity = self.flow.U_inf * ramp_factor
+
+            # Apply inlet BC (excluding corners - wall BC takes precedence)
+            u_corr = u_corr.at[0, 1:-1].set(inlet_velocity)  # Inlet, excluding corners
+            v_corr = v_corr.at[0, :].set(0.0)
+            u_corr = u_corr.at[-1, :].set(u_corr.at[-2, :].get())
+            v_corr = v_corr.at[-1, :].set(v_corr.at[-2, :].get())
+            # Wall BCs (including corners)
+            u_corr = u_corr.at[:, 0].set(0.0)  # Bottom wall (includes corner)
+            u_corr = u_corr.at[:, -1].set(0.0)  # Top wall (includes corner)
+            v_corr = v_corr.at[:, 0].set(0.0)
+            v_corr = v_corr.at[:, -1].set(0.0)
+        elif self.sim_params.flow_type == 'lid_driven_cavity':
+            # Apply lid-driven cavity boundary conditions
+            lid_velocity = self.flow.U_inf if hasattr(self.flow, 'U_inf') else 1.0
+            # Top wall: moving lid
+            u_corr = u_corr.at[:, -1].set(lid_velocity)
+            v_corr = v_corr.at[:, -1].set(0.0)
+            # Bottom wall: no-slip
+            u_corr = u_corr.at[:, 0].set(0.0)
+            v_corr = v_corr.at[:, 0].set(0.0)
+            # Left wall: no-slip
+            u_corr = u_corr.at[0, :].set(0.0)
+            v_corr = v_corr.at[0, :].set(0.0)
+            # Right wall: no-slip
+            u_corr = u_corr.at[-1, :].set(0.0)
+            v_corr = v_corr.at[-1, :].set(0.0)
+        elif self.sim_params.flow_type == 'taylor_green':
+            u_corr, v_corr = apply_taylor_green_boundary_conditions(u_corr, v_corr, self.flow.U_inf, 2*jnp.pi, self.grid.nx, self.grid.ny)
+    
+        # Hard mask zeroing: force velocities to zero inside solid (mask < 0.5)
+        # This is needed because mask has smooth sigmoid transition, so multiplication doesn't fully zero
+        u_corr = jnp.where(mask > 0.5, u_corr, 0.0)
+        v_corr = jnp.where(mask > 0.5, v_corr, 0.0)
+    
+        return u_corr, v_corr, p
+
+    stage_projection = getattr(self.sim_params, 'stage_projection', False)
+    out = rk_step_unified(u, v, dt, nu_total, dx, dy, advection_mask, sdf=self.sdf, 
                                      U_inf=self.flow.U_inf, nu_sgs=nu_sgs, 
                                      nu_hyper_ratio=self.nu_hyper_ratio, 
                                      slip_walls=self.slip_walls, 
                                      fast_mode=fast_mode, 
                                      brinkman_eta=brinkman_eta,
                                      flow_type=self.sim_params.flow_type,
-                                     **_convection_args(self))
-
-    # Divergence
-    if self.sim_params.flow_type == 'von_karman' or self.sim_params.flow_type == 'lid_driven_cavity':
-        div_star = divergence_nonperiodic(u_star, v_star, dx, dy)
-    else:
-        div_star = divergence(u_star, v_star, dx, dy)
-
-    rhs = div_star / dt  # Proper scaling for projection method
-
-    # Pressure solve
-    if self.sim_params.pressure_solver == 'nn' and self.nn_pressure_model is not None:
-        # Use learned pressure operator
-        # Check architecture and pass appropriate arguments
-        if hasattr(self, 'nn_pressure_architecture') and self.nn_pressure_architecture in ['NonLinear', 'Advanced']:
-            p = self.nn_pressure_model(rhs, mask, u=u_star, v=v_star)
-        else:
-            p = self.nn_pressure_model(rhs, mask)
-    elif self.sim_params.pressure_solver == 'jacobi':
-        # Use Jacobi solver
-        p = poisson_jacobi(rhs, mask, dx, dy, max_iter=self.sim_params.pressure_max_iter, 
-                          tolerance=self.sim_params.pressure_tolerance, flow_type=self.sim_params.flow_type)
-    elif self.sim_params.pressure_solver == 'cg' and CG_PRESSURE_AVAILABLE:
-        # Use Conjugate Gradient solver
-        p = poisson_cg_solve(rhs, mask, dx, dy, maxiter=self.sim_params.pressure_max_iter, 
-                            tol=self.sim_params.pressure_tolerance, flow_type=self.sim_params.flow_type)
-    elif self.sim_params.pressure_solver == 'fft' and FFT_PRESSURE_AVAILABLE:
-        # Direct DCT/FFT solve (exact, also with obstacles)
-        p = poisson_fft_solve(rhs, mask, dx, dy, flow_type=self.sim_params.flow_type)
-    else:
-        # Use collocated pressure solver
-        p = poisson_multigrid(rhs, mask, dx, dy, v_cycles=self.sim_params.multigrid_v_cycles, 
-                              flow_type=self.sim_params.flow_type)
-    
-    # Pressure correction
-    if self.sim_params.flow_type == 'von_karman':
-        dp_dx, dp_dy = grad_x_nonperiodic(p, dx), grad_y_nonperiodic(p, dy)
-        # Apply corner smoothing to pressure gradient at inlet
-        ny = p.shape[1]
-        corner_smooth_width = 10
-        dp_dx = dp_dx.at[0, :].set(0.0)  # No pressure gradient at inlet
-        dp_dx = apply_corner_smooth_pressure_gradient(dp_dx, ny, corner_smooth_width)
-    else:
-        dp_dx, dp_dy = grad_x(p, dx), grad_y(p, dy)
-    
-    u_corr = u_star - self.dt * dp_dx
-    v_corr = v_star - self.dt * dp_dy
-
-    # Apply boundary conditions (Brinkman is now integrated into RHS computation)
-    if self.sim_params.flow_type == 'von_karman':
-        # Startup ramp - use cubic (smoothstep) for gentler initial ramp
-        if self.iteration >= self.startup_ramp_steps:
-            inlet_velocity = self.flow.U_inf
-        else:
-            t = self.iteration / self.startup_ramp_steps
-            ramp_factor = 3 * t**2 - 2 * t**3  # Cubic smoothstep (zero derivative at endpoints)
-            inlet_velocity = self.flow.U_inf * ramp_factor
-
-        # Apply inlet BC (excluding corners - wall BC takes precedence)
-        u_corr = u_corr.at[0, 1:-1].set(inlet_velocity)  # Inlet, excluding corners
-        v_corr = v_corr.at[0, :].set(0.0)
-        u_corr = u_corr.at[-1, :].set(u_corr.at[-2, :].get())
-        v_corr = v_corr.at[-1, :].set(v_corr.at[-2, :].get())
-        # Wall BCs (including corners)
-        u_corr = u_corr.at[:, 0].set(0.0)  # Bottom wall (includes corner)
-        u_corr = u_corr.at[:, -1].set(0.0)  # Top wall (includes corner)
-        v_corr = v_corr.at[:, 0].set(0.0)
-        v_corr = v_corr.at[:, -1].set(0.0)
-    elif self.sim_params.flow_type == 'lid_driven_cavity':
-        # Apply lid-driven cavity boundary conditions
-        lid_velocity = self.flow.U_inf if hasattr(self.flow, 'U_inf') else 1.0
-        # Top wall: moving lid
-        u_corr = u_corr.at[:, -1].set(lid_velocity)
-        v_corr = v_corr.at[:, -1].set(0.0)
-        # Bottom wall: no-slip
-        u_corr = u_corr.at[:, 0].set(0.0)
-        v_corr = v_corr.at[:, 0].set(0.0)
-        # Left wall: no-slip
-        u_corr = u_corr.at[0, :].set(0.0)
-        v_corr = v_corr.at[0, :].set(0.0)
-        # Right wall: no-slip
-        u_corr = u_corr.at[-1, :].set(0.0)
-        v_corr = v_corr.at[-1, :].set(0.0)
-    elif self.sim_params.flow_type == 'taylor_green':
-        u_corr, v_corr = apply_taylor_green_boundary_conditions(u_corr, v_corr, self.flow.U_inf, 2*jnp.pi, self.grid.nx, self.grid.ny)
-    
-    # Hard mask zeroing: force velocities to zero inside solid (mask < 0.5)
-    # This is needed because mask has smooth sigmoid transition, so multiplication doesn't fully zero
-    u_corr = jnp.where(mask > 0.5, u_corr, 0.0)
-    v_corr = jnp.where(mask > 0.5, v_corr, 0.0)
-    
-    return u_corr, v_corr, p
+                                     **_convection_args(self),
+                     projector=project if stage_projection else None)
+    if stage_projection:
+        # Every RK stage was projected; the kernel returns (u, v, p) of the last stage
+        return out
+    u_star, v_star = out
+    return project(u_star, v_star, dt)
 
 
 def _step_mac(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
@@ -212,100 +221,125 @@ def _step_mac(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float
     brinkman_eta = self.sim_params.brinkman_eta if hasattr(self.sim_params, 'brinkman_eta') else 0.01
     advection_mask = mask  # Use mask for all flow types including LDC
 
-    u_star, v_star = rk_step_unified_mac(u, v, dt, self.flow.nu, dx, dy, advection_mask,
+    stage_projection = getattr(self.sim_params, 'stage_projection', False)
+    # With stage projection on the von Karman channel, every projection must see only the O(dt)
+    # divergence of the stage. Thus the prescribed normal faces (inlet u, wall v) are set before the
+    # solve and enter the constraint, and the tangential boundary values (u in the wall rows, v in the
+    # inlet column) stay the projected unknowns: the wall and inlet conditions for them come from the
+    # ghost values of the diffusion and advection stencils. Overwriting them after the projection
+    # adds an O(1) divergence, which the next stage divides by h ~ dt (pressure ~ 1/dt).
+    stage_bc = stage_projection and self.sim_params.flow_type == 'von_karman'
+    if self.sim_params.flow_type == 'von_karman':
+        # Startup ramp - use cubic (smoothstep) for gentler initial ramp
+        if self.iteration >= self.startup_ramp_steps:
+            inlet_velocity = self.flow.U_inf
+        else:
+            t_ramp = self.iteration / self.startup_ramp_steps
+            inlet_velocity = self.flow.U_inf * (3 * t_ramp**2 - 2 * t_ramp**3)  # Cubic smoothstep
+
+    def project(u_star, v_star, h):
+        """Pressure solve, correction u - h grad p and boundary conditions."""
+        if stage_bc:
+            u_star = u_star.at[0, :].set(inlet_velocity)
+            v_star = v_star.at[:, 0].set(0.0)
+            v_star = v_star.at[:, -1].set(0.0)
+        # Divergence
+        if self.sim_params.flow_type == 'von_karman' or self.sim_params.flow_type == 'lid_driven_cavity':
+            div_star = divergence_nonperiodic_staggered(u_star, v_star, dx, dy)
+        else:
+            div_star = divergence_staggered(u_star, v_star, dx, dy)
+
+        rhs = div_star / h  # Proper scaling for projection method (h: step of this projection)
+    
+        # Pressure solve
+        if self.sim_params.pressure_solver == 'nn' and self.nn_pressure_model is not None:
+            # Use learned pressure operator
+            # Check architecture and pass appropriate arguments
+            if hasattr(self, 'nn_pressure_architecture') and self.nn_pressure_architecture in ['NonLinear', 'Advanced']:
+                p = self.nn_pressure_model(rhs, mask, u=u_star, v=v_star)
+            else:
+                p = self.nn_pressure_model(rhs, mask)
+        elif self.sim_params.pressure_solver == 'fft' and FFT_PRESSURE_AVAILABLE:
+            # Direct DCT/FFT solve. On the MAC grid div(grad p) is the same 5-point
+            # Laplacian, thus the interior cells become divergence-free to round-off
+            # (the boundary updates below still change the boundary cells).
+            p = poisson_fft_solve(rhs, mask, dx, dy, flow_type=self.sim_params.flow_type)
+        else:
+            p = poisson_multigrid_mac(rhs, mask, dx, dy, v_cycles=self.sim_params.multigrid_v_cycles,
+                                      flow_type=self.sim_params.flow_type)
+
+        # Pressure correction
+        if self.sim_params.flow_type == 'von_karman' or self.sim_params.flow_type == 'lid_driven_cavity':
+            dp_dx = grad_x_nonperiodic_staggered(p, dx)
+            dp_dy = grad_y_nonperiodic_staggered(p, dy)
+            # Apply corner smoothing to pressure gradient at inlet
+            if self.sim_params.flow_type == 'von_karman':
+                ny = p.shape[1]
+                corner_smooth_width = 10
+                dp_dx = dp_dx.at[0, :].set(0.0)  # No pressure gradient at inlet
+                dp_dx = apply_corner_smooth_pressure_gradient(dp_dx, ny, corner_smooth_width)
+        else:
+            # Taylor-Green (periodic): the seam faces get the wrap-around gradient
+            from solver.operators_mac import grad_x_periodic_staggered, grad_y_periodic_staggered
+            dp_dx = grad_x_periodic_staggered(p, dx)
+            dp_dy = grad_y_periodic_staggered(p, dy)
+    
+        u_corr = u_star - h * dp_dx
+        v_corr = v_star - h * dp_dy
+
+        # Apply boundary conditions (Brinkman is now integrated into RHS computation)
+        if stage_bc:
+            # Outlet: zero-gradient copy. It changes only the divergence of the last cell column,
+            # where the pressure is the Dirichlet value p = 0 and the constraint does not apply.
+            u_corr = u_corr.at[-1, :].set(u_corr[-2, :])
+            v_corr = v_corr.at[-1, :].set(v_corr[-2, :])
+        elif self.sim_params.flow_type == 'von_karman':
+            # Apply inlet BC (excluding corners - wall BC takes precedence)
+            u_corr = u_corr.at[0, 1:-1].set(inlet_velocity)  # Inlet, excluding corners
+            v_corr = v_corr.at[0, :].set(0.0)
+            u_corr = u_corr.at[-1, :].set(u_corr.at[-2, :].get())
+            v_corr = v_corr.at[-1, :].set(v_corr.at[-2, :].get())
+            # Wall BCs (including corners)
+            u_corr = u_corr.at[:, 0].set(0.0)  # Bottom wall (includes corner)
+            u_corr = u_corr.at[:, -1].set(0.0)  # Top wall (includes corner)
+            v_corr = v_corr.at[:, 0].set(0.0)
+            v_corr = v_corr.at[:, -1].set(0.0)
+        elif self.sim_params.flow_type == 'lid_driven_cavity':
+            # Apply lid-driven cavity boundary conditions
+            lid_velocity = self.flow.U_inf if hasattr(self.flow, 'U_inf') else 1.0
+            # Top wall: moving lid
+            u_corr = u_corr.at[:, -1].set(lid_velocity)
+            v_corr = v_corr.at[:, -1].set(0.0)
+            # Bottom wall: no-slip
+            u_corr = u_corr.at[:, 0].set(0.0)
+            v_corr = v_corr.at[:, 0].set(0.0)
+            # Left wall: no-slip
+            u_corr = u_corr.at[0, :].set(0.0)
+            v_corr = v_corr.at[0, :].set(0.0)
+            # Right wall: no-slip
+            u_corr = u_corr.at[-1, :].set(0.0)
+            v_corr = v_corr.at[-1, :].set(0.0)
+        elif self.sim_params.flow_type == 'taylor_green':
+            # Periodic: keep the seam faces equal to the first faces
+            u_corr = u_corr.at[-1, :].set(u_corr[0, :])
+            v_corr = v_corr.at[:, -1].set(v_corr[:, 0])
+    
+        return u_corr, v_corr, p
+
+    out = rk_step_unified_mac(u, v, dt, self.flow.nu, dx, dy, advection_mask,
                                          U_inf=self.flow.U_inf, nu_sgs=nu_sgs_field,
                                          nu_hyper_ratio=self.nu_hyper_ratio,
                                          slip_walls=self.slip_walls,
                                          fast_mode=fast_mode,
                                          brinkman_eta=brinkman_eta,
                                          flow_type=self.sim_params.flow_type,
-                                         **_convection_args(self))
-
-    # Divergence
-    if self.sim_params.flow_type == 'von_karman' or self.sim_params.flow_type == 'lid_driven_cavity':
-        div_star = divergence_nonperiodic_staggered(u_star, v_star, dx, dy)
-    else:
-        div_star = divergence_staggered(u_star, v_star, dx, dy)
-
-    rhs = div_star / dt  # Proper scaling for projection method
-    
-    # Pressure solve
-    if self.sim_params.pressure_solver == 'nn' and self.nn_pressure_model is not None:
-        # Use learned pressure operator
-        # Check architecture and pass appropriate arguments
-        if hasattr(self, 'nn_pressure_architecture') and self.nn_pressure_architecture in ['NonLinear', 'Advanced']:
-            p = self.nn_pressure_model(rhs, mask, u=u_star, v=v_star)
-        else:
-            p = self.nn_pressure_model(rhs, mask)
-    elif self.sim_params.pressure_solver == 'fft' and FFT_PRESSURE_AVAILABLE:
-        # Direct DCT/FFT solve. On the MAC grid div(grad p) is the same 5-point
-        # Laplacian, thus the interior cells become divergence-free to round-off
-        # (the boundary updates below still change the boundary cells).
-        p = poisson_fft_solve(rhs, mask, dx, dy, flow_type=self.sim_params.flow_type)
-    else:
-        p = poisson_multigrid_mac(rhs, mask, dx, dy, v_cycles=self.sim_params.multigrid_v_cycles,
-                                  flow_type=self.sim_params.flow_type)
-
-    # Pressure correction
-    if self.sim_params.flow_type == 'von_karman' or self.sim_params.flow_type == 'lid_driven_cavity':
-        dp_dx = grad_x_nonperiodic_staggered(p, dx)
-        dp_dy = grad_y_nonperiodic_staggered(p, dy)
-        # Apply corner smoothing to pressure gradient at inlet
-        if self.sim_params.flow_type == 'von_karman':
-            ny = p.shape[1]
-            corner_smooth_width = 10
-            dp_dx = dp_dx.at[0, :].set(0.0)  # No pressure gradient at inlet
-            dp_dx = apply_corner_smooth_pressure_gradient(dp_dx, ny, corner_smooth_width)
-    else:
-        # Taylor-Green (periodic): the seam faces get the wrap-around gradient
-        from solver.operators_mac import grad_x_periodic_staggered, grad_y_periodic_staggered
-        dp_dx = grad_x_periodic_staggered(p, dx)
-        dp_dy = grad_y_periodic_staggered(p, dy)
-    
-    u_corr = u_star - self.dt * dp_dx
-    v_corr = v_star - self.dt * dp_dy
-
-    # Apply boundary conditions (Brinkman is now integrated into RHS computation)
-    if self.sim_params.flow_type == 'von_karman':
-        # Startup ramp - use cubic (smoothstep) for gentler initial ramp
-        if self.iteration >= self.startup_ramp_steps:
-            inlet_velocity = self.flow.U_inf
-        else:
-            t = self.iteration / self.startup_ramp_steps
-            ramp_factor = 3 * t**2 - 2 * t**3  # Cubic smoothstep (zero derivative at endpoints)
-            inlet_velocity = self.flow.U_inf * ramp_factor
-
-        # Apply inlet BC (excluding corners - wall BC takes precedence)
-        u_corr = u_corr.at[0, 1:-1].set(inlet_velocity)  # Inlet, excluding corners
-        v_corr = v_corr.at[0, :].set(0.0)
-        u_corr = u_corr.at[-1, :].set(u_corr.at[-2, :].get())
-        v_corr = v_corr.at[-1, :].set(v_corr.at[-2, :].get())
-        # Wall BCs (including corners)
-        u_corr = u_corr.at[:, 0].set(0.0)  # Bottom wall (includes corner)
-        u_corr = u_corr.at[:, -1].set(0.0)  # Top wall (includes corner)
-        v_corr = v_corr.at[:, 0].set(0.0)
-        v_corr = v_corr.at[:, -1].set(0.0)
-    elif self.sim_params.flow_type == 'lid_driven_cavity':
-        # Apply lid-driven cavity boundary conditions
-        lid_velocity = self.flow.U_inf if hasattr(self.flow, 'U_inf') else 1.0
-        # Top wall: moving lid
-        u_corr = u_corr.at[:, -1].set(lid_velocity)
-        v_corr = v_corr.at[:, -1].set(0.0)
-        # Bottom wall: no-slip
-        u_corr = u_corr.at[:, 0].set(0.0)
-        v_corr = v_corr.at[:, 0].set(0.0)
-        # Left wall: no-slip
-        u_corr = u_corr.at[0, :].set(0.0)
-        v_corr = v_corr.at[0, :].set(0.0)
-        # Right wall: no-slip
-        u_corr = u_corr.at[-1, :].set(0.0)
-        v_corr = v_corr.at[-1, :].set(0.0)
-    elif self.sim_params.flow_type == 'taylor_green':
-        # Periodic: keep the seam faces equal to the first faces
-        u_corr = u_corr.at[-1, :].set(u_corr[0, :])
-        v_corr = v_corr.at[:, -1].set(v_corr[:, 0])
-    
-    return u_corr, v_corr, p
+                                         **_convection_args(self),
+                     projector=project if stage_projection else None)
+    if stage_projection:
+        # Every RK stage was projected; the kernel returns (u, v, p) of the last stage
+        return out
+    u_star, v_star = out
+    return project(u_star, v_star, dt)
 
 
 def _step(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
@@ -325,7 +359,9 @@ def get_step_jit(self):
     key = (self.sim_params.advection_scheme, self.sim_params.pressure_solver,
            self.sim_params.pressure_max_iter, self.grid.nx, self.grid.ny,
            self.grid.dx, self.grid.dy, fast_mode, grid_type,
-           float(self.flow.nu), float(self.flow.U_inf), conv['convection_scheme'], conv['limiter'])
+           float(self.flow.nu), float(self.flow.U_inf), conv['convection_scheme'], conv['limiter'],
+           bool(getattr(self.sim_params, 'stage_projection', False)), bool(getattr(self, 'slip_walls', True)),
+           float(getattr(self, 'nu_hyper_ratio', 0.0)))
     
     if key not in self._jit_cache:
         self._jit_cache[key] = jax.jit(self._step)
