@@ -239,13 +239,24 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
 
     # Determine if we need non-periodic advection
     use_nonperiodic = (flow_type == 'von_karman' or flow_type == 'lid_driven_cavity')
+    # Periodic (Taylor-Green): u has nx+1 x-faces and v has ny+1 y-faces, and the last face is the
+    # same physical face as the first one (the seam). Operators work on the unique faces and copy
+    # the result to the seam face.
+    periodic = not use_nonperiodic
+    interp_pad = 'wrap' if periodic else 'edge'
+
+    def unique_faces(f, axis):
+        return jnp.take(f, jnp.arange(f.shape[axis] - 1), axis=axis)
+
+    def close_seam(f, axis):
+        return jnp.concatenate([f, jnp.take(f, jnp.arange(1), axis=axis)], axis=axis)
     
     def interpolate_v_to_u_face(v):
         """Interpolate v from y-faces to u-faces for cross-term advection
         v: (nx, ny+1) at y-faces -> v_at_u: (nx+1, ny) at u-faces
         """
         v_center = 0.5 * (v[:, 1:] + v[:, :-1])  # (nx, ny)
-        v_padded = jnp.pad(v_center, ((1, 1), (0, 0)), mode='edge')
+        v_padded = jnp.pad(v_center, ((1, 1), (0, 0)), mode=interp_pad)
         return 0.5 * (v_padded[1:, :] + v_padded[:-1, :])  # (nx+1, ny)
     
     def interpolate_u_to_v_face(u):
@@ -253,7 +264,7 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         u: (nx+1, ny) at x-faces -> u_at_v: (nx, ny+1) at v-faces
         """
         u_center = 0.5 * (u[1:, :] + u[:-1, :])  # (nx, ny)
-        u_padded = jnp.pad(u_center, ((0, 0), (1, 1)), mode='edge')
+        u_padded = jnp.pad(u_center, ((0, 0), (1, 1)), mode=interp_pad)
         return 0.5 * (u_padded[:, 1:] + u_padded[:, :-1])  # (nx, ny+1)
     
     def smooth_upwind(vel, flux_backward, flux_forward, epsilon=0.05):
@@ -271,6 +282,12 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
     
     def laplacian_face(f_face, axis):
         """Laplacian at face locations with proper ghost cell padding for BCs"""
+        if periodic:
+            # axis 0: u on x-faces (seam along x); axis 1: v on y-faces (seam along y)
+            f = unique_faces(f_face, axis)
+            lap = ((jnp.roll(f, -1, 0) + jnp.roll(f, 1, 0) - 2 * f) / dx**2 +
+                   (jnp.roll(f, -1, 1) + jnp.roll(f, 1, 1) - 2 * f) / dy**2)
+            return close_seam(lap, axis)
         if axis == 0:  # x-faces: shape (nx+1, ny)
             if slip_walls:
                 f_padded = jnp.pad(f_face, ((1, 1), (1, 1)), mode='symmetric')
@@ -306,8 +323,9 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
             v_field = v_field.at[0, :].set(0.0)  # Left wall
             v_field = v_field.at[-1, :].set(0.0)  # Right wall
         elif flow_type == 'taylor_green':
-            # Taylor-Green: Periodic - no boundary conditions needed
-            pass
+            # Taylor-Green: periodic. Keep the seam faces equal to the first faces.
+            u_field = u_field.at[-1, :].set(u_field[0, :])
+            v_field = v_field.at[:, -1].set(v_field[:, 0])
         else:
             # von_karman: Inlet at left, outlet at right
             # Inlet (left) - u at x=0 face, v at x=0 cell
@@ -354,31 +372,24 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         v_at_u = interpolate_v_to_u_face(v_work)
         u_at_v = interpolate_u_to_v_face(u_work)
         
-        # u-momentum advection with proper padding
-        # Known limitation: the periodic MAC path does not keep the seam faces u[0] and u[nx]
-        # equal (grad_x_staggered pads with 'edge', the BCs do not copy the seam). A stencil on the
-        # unique faces alone lets u[nx] drift and diverges, so the stencil wraps over all nx+1 faces.
-        du_dx_back, du_dx_fwd = one_sided_derivatives(u_work, dx, 0, convection_scheme, limiter, 'wrap')
-        alpha_u = upwind_weight(u_work)
-        adv_u_x = u_work * (alpha_u * du_dx_back + (1 - alpha_u) * du_dx_fwd)
-        
-        # v*du/dy term - compute gradient at u-faces
-        # Use central difference with roll for periodic boundaries
-        du_dy = (jnp.roll(u_work, -1, axis=1) - jnp.roll(u_work, 1, axis=1)) / (2.0 * dy)
-        adv_u_y = v_at_u * du_dy
-        adv_u_face = adv_u_x + adv_u_y
-        
-        # v-momentum advection with proper padding
-        dv_dy_back, dv_dy_fwd = one_sided_derivatives(v_work, dy, 1, convection_scheme, limiter, 'wrap')
-        alpha_v = upwind_weight(v_work)
-        adv_v_y = v_work * (alpha_v * dv_dy_back + (1 - alpha_v) * dv_dy_fwd)
-        
-        # u*dv/dx term - compute gradient at v-faces
-        # Use central difference with roll for periodic boundaries
-        dv_dx = (jnp.roll(v_work, -1, axis=0) - jnp.roll(v_work, 1, axis=0)) / (2.0 * dx)
-        adv_v_x = u_at_v * dv_dx
-        adv_v_face = adv_v_x + adv_v_y
-        
+        # The stencils work on the unique faces (the BCs above made the seam face equal to the
+        # first face); the result is copied back to the seam face.
+        # u-momentum: u du/dx along x, v du/dy (central) along y
+        uu, vu = unique_faces(u_work, 0), unique_faces(v_at_u, 0)
+        du_dx_back, du_dx_fwd = one_sided_derivatives(uu, dx, 0, convection_scheme, limiter, 'wrap')
+        alpha_u = upwind_weight(uu)
+        adv_u_x = uu * (alpha_u * du_dx_back + (1 - alpha_u) * du_dx_fwd)
+        du_dy = (jnp.roll(uu, -1, axis=1) - jnp.roll(uu, 1, axis=1)) / (2.0 * dy)
+        adv_u_face = close_seam(adv_u_x + vu * du_dy, 0)
+
+        # v-momentum: v dv/dy along y, u dv/dx (central) along x
+        vv, uv = unique_faces(v_work, 1), unique_faces(u_at_v, 1)
+        dv_dy_back, dv_dy_fwd = one_sided_derivatives(vv, dy, 1, convection_scheme, limiter, 'wrap')
+        alpha_v = upwind_weight(vv)
+        adv_v_y = vv * (alpha_v * dv_dy_back + (1 - alpha_v) * dv_dy_fwd)
+        dv_dx = (jnp.roll(vv, -1, axis=0) - jnp.roll(vv, 1, axis=0)) / (2.0 * dx)
+        adv_v_face = close_seam(uv * dv_dx + adv_v_y, 1)
+
         return adv_u_face * mask_u, adv_v_face * mask_v
 
     def upwind_advection_face_nonperiodic(u_in, v_in):

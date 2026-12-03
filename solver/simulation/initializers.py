@@ -64,12 +64,14 @@ def _initialize_taylor_green_flow(self):
     """Initialize Taylor-Green vortex"""
     X, Y = self.grid.X, self.grid.Y
     if self.sim_params.grid_type == 'mac':
-        # For MAC grid, initialize at cell centers then interpolate to faces
-        u_center = self.flow.U_inf * jnp.sin(X) * jnp.cos(Y)
-        v_center = -self.flow.U_inf * jnp.cos(X) * jnp.sin(Y)
-        from solver.operators_mac import interpolate_to_x_face, interpolate_to_y_face
-        self.u = interpolate_to_x_face(u_center)
-        self.v = interpolate_to_y_face(v_center)
+        # Periodic MAC grid: nx x ny cells of size dx = lx/nx, dy = ly/ny. u lives on the x-faces
+        # x = i*dx (i = 0..nx, face nx is face 0 again) at y = (j+1/2)*dy; v on the y-faces.
+        # Use the exact face values, so the initial field is discretely periodic.
+        nx, ny, dx, dy = self.grid.nx, self.grid.ny, self.grid.dx, self.grid.dy
+        x_f, y_c = jnp.arange(nx + 1) * dx, (jnp.arange(ny) + 0.5) * dy
+        x_c, y_f = (jnp.arange(nx) + 0.5) * dx, jnp.arange(ny + 1) * dy
+        self.u = self.flow.U_inf * jnp.sin(x_f)[:, None] * jnp.cos(y_c)[None, :]
+        self.v = -self.flow.U_inf * jnp.cos(x_c)[:, None] * jnp.sin(y_f)[None, :]
     else:
         # Collocated grid
         self.u = self.flow.U_inf * jnp.sin(X) * jnp.cos(Y)

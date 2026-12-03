@@ -257,8 +257,10 @@ def _step_mac(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float
             dp_dx = dp_dx.at[0, :].set(0.0)  # No pressure gradient at inlet
             dp_dx = apply_corner_smooth_pressure_gradient(dp_dx, ny, corner_smooth_width)
     else:
-        dp_dx = grad_x_staggered(p, dx)
-        dp_dy = grad_y_staggered(p, dy)
+        # Taylor-Green (periodic): the seam faces get the wrap-around gradient
+        from solver.operators_mac import grad_x_periodic_staggered, grad_y_periodic_staggered
+        dp_dx = grad_x_periodic_staggered(p, dx)
+        dp_dy = grad_y_periodic_staggered(p, dy)
     
     u_corr = u_star - self.dt * dp_dx
     v_corr = v_star - self.dt * dp_dy
@@ -299,7 +301,9 @@ def _step_mac(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float
         u_corr = u_corr.at[-1, :].set(0.0)
         v_corr = v_corr.at[-1, :].set(0.0)
     elif self.sim_params.flow_type == 'taylor_green':
-        u_corr, v_corr = apply_taylor_green_boundary_conditions(u_corr, v_corr, self.flow.U_inf, 2*jnp.pi, self.grid.nx, self.grid.ny)
+        # Periodic: keep the seam faces equal to the first faces
+        u_corr = u_corr.at[-1, :].set(u_corr[0, :])
+        v_corr = v_corr.at[:, -1].set(v_corr[:, 0])
     
     return u_corr, v_corr, p
 

@@ -253,8 +253,10 @@ def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx
             dp_dx = grad_x_nonperiodic_staggered(p, dx)  # Gradient at x-faces
             dp_dy = grad_y_nonperiodic_staggered(p, dy)  # Gradient at y-faces
         else:
-            dp_dx = grad_x_staggered(p, dx)
-            dp_dy = grad_y_staggered(p, dy)
+            # Taylor-Green (periodic): the seam faces get the wrap-around gradient
+            from solver.operators_mac import grad_x_periodic_staggered, grad_y_periodic_staggered
+            dp_dx = grad_x_periodic_staggered(p, dx)
+            dp_dy = grad_y_periodic_staggered(p, dy)
     else:
         # Collocated grid
         if flow_type == 'von_karman':

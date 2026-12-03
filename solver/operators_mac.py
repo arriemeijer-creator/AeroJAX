@@ -128,6 +128,24 @@ def interpolate_to_cell_center(u: jnp.ndarray, v: jnp.ndarray) -> Tuple[jnp.ndar
 
 
 @jax.jit
+def grad_x_periodic_staggered(f: jnp.ndarray, dx: float) -> jnp.ndarray:
+    """
+    Periodic gradient in x on the staggered grid: (nx, ny) cells -> (nx+1, ny) x-faces.
+    Face i is between cells i-1 and i; face nx is the same physical face as face 0.
+    """
+    return jnp.concatenate([f - jnp.roll(f, 1, axis=0), f[:1, :] - f[-1:, :]], axis=0) / dx
+
+
+@jax.jit
+def grad_y_periodic_staggered(f: jnp.ndarray, dy: float) -> jnp.ndarray:
+    """
+    Periodic gradient in y on the staggered grid: (nx, ny) cells -> (nx, ny+1) y-faces.
+    Face j is between cells j-1 and j; face ny is the same physical face as face 0.
+    """
+    return jnp.concatenate([f - jnp.roll(f, 1, axis=1), f[:, :1] - f[:, -1:]], axis=1) / dy
+
+
+@jax.jit
 def interpolate_to_x_face(u_center: jnp.ndarray) -> jnp.ndarray:
     """
     Interpolate from cell centers to x-faces.

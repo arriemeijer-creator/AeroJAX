@@ -138,8 +138,10 @@ def step_pure_profiled(self, u, v, p, dt, iteration):
             dp_dx = grad_x_nonperiodic_staggered(p, dx)
             dp_dy = grad_y_nonperiodic_staggered(p, dy)
         else:
-            dp_dx = grad_x_staggered(p, dx)
-            dp_dy = grad_y_staggered(p, dy)
+            # Taylor-Green (periodic): the seam faces get the wrap-around gradient
+            from solver.operators_mac import grad_x_periodic_staggered, grad_y_periodic_staggered
+            dp_dx = grad_x_periodic_staggered(p, dx)
+            dp_dy = grad_y_periodic_staggered(p, dy)
     else:
         if flow_type == 'von_karman':
             dp_dx = grad_x_nonperiodic(p, dx)
