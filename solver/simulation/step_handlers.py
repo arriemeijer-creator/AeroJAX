@@ -222,13 +222,13 @@ def _step_mac(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float
     advection_mask = mask  # Use mask for all flow types including LDC
 
     stage_projection = getattr(self.sim_params, 'stage_projection', False)
-    # With stage projection on the von Karman channel, every projection must see only the O(dt)
-    # divergence of the stage. Thus the prescribed normal faces (inlet u, wall v) are set before the
-    # solve and enter the constraint, and the tangential boundary values (u in the wall rows, v in the
-    # inlet column) stay the projected unknowns: the wall and inlet conditions for them come from the
-    # ghost values of the diffusion and advection stencils. Overwriting them after the projection
-    # adds an O(1) divergence, which the next stage divides by h ~ dt (pressure ~ 1/dt).
-    stage_bc = stage_projection and self.sim_params.flow_type == 'von_karman'
+    # von Karman channel: the prescribed normal faces (inlet u, wall v) are set before the solve and
+    # enter the constraint. The tangential boundary values (u in the wall rows, v in the inlet column)
+    # stay the projected unknowns: their wall and inlet conditions come from the ghost values of the
+    # diffusion and advection stencils (advection_schemes/rk3_mac.py). Overwriting them after the
+    # projection adds an O(1) divergence (with stage projection, the next stage divides it by
+    # h ~ dt, which gives a pressure ~ 1/dt).
+    channel_bc = self.sim_params.flow_type == 'von_karman'
     if self.sim_params.flow_type == 'von_karman':
         # Startup ramp - use cubic (smoothstep) for gentler initial ramp
         if self.iteration >= self.startup_ramp_steps:
@@ -239,7 +239,7 @@ def _step_mac(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float
 
     def project(u_star, v_star, h):
         """Pressure solve, correction u - h grad p and boundary conditions."""
-        if stage_bc:
+        if channel_bc:
             u_star = u_star.at[0, :].set(inlet_velocity)
             v_star = v_star.at[:, 0].set(0.0)
             v_star = v_star.at[:, -1].set(0.0)
@@ -288,22 +288,11 @@ def _step_mac(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float
         v_corr = v_star - h * dp_dy
 
         # Apply boundary conditions (Brinkman is now integrated into RHS computation)
-        if stage_bc:
+        if channel_bc:
             # Outlet: zero-gradient copy. It changes only the divergence of the last cell column,
             # where the pressure is the Dirichlet value p = 0 and the constraint does not apply.
             u_corr = u_corr.at[-1, :].set(u_corr[-2, :])
             v_corr = v_corr.at[-1, :].set(v_corr[-2, :])
-        elif self.sim_params.flow_type == 'von_karman':
-            # Apply inlet BC (excluding corners - wall BC takes precedence)
-            u_corr = u_corr.at[0, 1:-1].set(inlet_velocity)  # Inlet, excluding corners
-            v_corr = v_corr.at[0, :].set(0.0)
-            u_corr = u_corr.at[-1, :].set(u_corr.at[-2, :].get())
-            v_corr = v_corr.at[-1, :].set(v_corr.at[-2, :].get())
-            # Wall BCs (including corners)
-            u_corr = u_corr.at[:, 0].set(0.0)  # Bottom wall (includes corner)
-            u_corr = u_corr.at[:, -1].set(0.0)  # Top wall (includes corner)
-            v_corr = v_corr.at[:, 0].set(0.0)
-            v_corr = v_corr.at[:, -1].set(0.0)
         elif self.sim_params.flow_type == 'lid_driven_cavity':
             # Apply lid-driven cavity boundary conditions
             lid_velocity = self.flow.U_inf if hasattr(self.flow, 'U_inf') else 1.0
