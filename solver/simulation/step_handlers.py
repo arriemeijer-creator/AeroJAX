@@ -59,6 +59,14 @@ except ImportError:
     MAC_OPERATORS_AVAILABLE = False
 
 
+def _convection_args(self):
+    """Advection-scheme keyword arguments for rk_step_unified / rk_step_unified_mac (static at trace time)."""
+    from advection_schemes.convection import resolve_scheme
+    scheme = resolve_scheme(getattr(self.sim_params, 'convection_scheme', 'upwind1'), float(self.flow.Re))
+    limiter = getattr(self.sim_params, 'limiter', 'van_leer')
+    return dict(convection_scheme=scheme, limiter=limiter)
+
+
 def _step_collocated(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Single time step using projection method for collocated grid"""
     dx, dy = self.grid.dx, self.grid.dy
@@ -87,7 +95,8 @@ def _step_collocated(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt
                                      slip_walls=self.slip_walls, 
                                      fast_mode=fast_mode, 
                                      brinkman_eta=brinkman_eta,
-                                     flow_type=self.sim_params.flow_type)
+                                     flow_type=self.sim_params.flow_type,
+                                     **_convection_args(self))
 
     # Divergence
     if self.sim_params.flow_type == 'von_karman' or self.sim_params.flow_type == 'lid_driven_cavity':
@@ -209,7 +218,8 @@ def _step_mac(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float
                                          slip_walls=self.slip_walls,
                                          fast_mode=fast_mode,
                                          brinkman_eta=brinkman_eta,
-                                         flow_type=self.sim_params.flow_type)
+                                         flow_type=self.sim_params.flow_type,
+                                         **_convection_args(self))
 
     # Divergence
     if self.sim_params.flow_type == 'von_karman' or self.sim_params.flow_type == 'lid_driven_cavity':

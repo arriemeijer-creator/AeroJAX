@@ -1,6 +1,7 @@
 import jax
 import jax.numpy as jnp
 from typing import Tuple
+from advection_schemes.convection import one_sided_derivatives
 
 @jax.jit(static_argnames=('nu_hyper_ratio', 'slip_walls', 'flow_type'))
 def rk3_step_simple_new(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
@@ -172,12 +173,13 @@ def rk3_step_simple_new(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
     return u_new, v_new
 
 
-@jax.jit(static_argnames=('nu_hyper_ratio', 'slip_walls', 'fast_mode', 'flow_type'))
+@jax.jit(static_argnames=('nu_hyper_ratio', 'slip_walls', 'fast_mode', 'flow_type', 'convection_scheme', 'limiter'))
 def rk_step_unified(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
                     dx: float, dy: float, mask: jnp.ndarray, sdf: jnp.ndarray = None, U_inf: float = 1.0,
                     nu_sgs: jnp.ndarray = None, nu_hyper_ratio: float = 0.0,
                     slip_walls: bool = True, fast_mode: bool = False, brinkman_eta: float = 0.01,
-                    flow_type: str = 'von_karman') -> Tuple[jnp.ndarray, jnp.ndarray]:
+                    flow_type: str = 'von_karman', convection_scheme: str = 'upwind1',
+                    limiter: str = 'van_leer') -> Tuple[jnp.ndarray, jnp.ndarray]:
     """
     Unified step function that switches between RK3 (Scientific) and RK2 (Fast) using jax.lax.cond.
     Uses implicit Brinkman penalization to avoid upstream artifacts.
@@ -187,6 +189,8 @@ def rk_step_unified(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         brinkman_eta: Brinkman damping parameter for implicit penalization
         sdf: Signed distance function for Brinkman penalization (if provided, uses SDF-based penalization)
         flow_type: Flow type for boundary conditions ('von_karman' or 'lid_driven_cavity')
+        convection_scheme: 'upwind1', 'upwind2', 'central' or 'tvd' for the advection terms
+            (see advection_schemes/convection.py); limiter: 'van_leer' or 'minmod' for 'tvd'
     """
 
     nx, ny = u.shape
@@ -285,16 +289,12 @@ def rk_step_unified(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         # Advection and diffusion only (no penalization in explicit part)
         # Use upwind scheme to eliminate Gibbs oscillations
         def upwind_advection(field, vel_u, vel_v):
-            # X-direction upwind with periodic or non-periodic boundaries
-            f_padded = jnp.pad(field, ((1, 1), (0, 0)), mode=pad_mode)
-            f_x = jnp.where(vel_u > 0,
-                            vel_u * (field - f_padded[:-2, :]) / dx,
-                            vel_u * (f_padded[2:, :] - field) / dx)
-            # Y-direction upwind with periodic or non-periodic boundaries
-            f_padded_y = jnp.pad(field, ((0, 0), (1, 1)), mode=pad_mode)
-            f_y = jnp.where(vel_v > 0,
-                            vel_v * (field - f_padded_y[:, :-2]) / dy,
-                            vel_v * (f_padded_y[:, 2:] - field) / dy)
+            # X-direction upwind-biased derivative with periodic or non-periodic boundaries
+            fx_pos, fx_neg = one_sided_derivatives(field, dx, 0, convection_scheme, limiter, pad_mode)
+            f_x = vel_u * jnp.where(vel_u > 0, fx_pos, fx_neg)
+            # Y-direction upwind-biased derivative with periodic or non-periodic boundaries
+            fy_pos, fy_neg = one_sided_derivatives(field, dy, 1, convection_scheme, limiter, pad_mode)
+            f_y = vel_v * jnp.where(vel_v > 0, fy_pos, fy_neg)
             return f_x + f_y
 
         advection_u = upwind_advection(u_in, u_in, v_in)

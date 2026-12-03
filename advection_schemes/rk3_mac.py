@@ -5,6 +5,7 @@ RK3 advection scheme for MAC (staggered) grid.
 import jax
 import jax.numpy as jnp
 from typing import Tuple
+from advection_schemes.convection import one_sided_derivatives
 from solver.operators_mac import (
     interpolate_to_cell_center, interpolate_to_x_face, interpolate_to_y_face,
     laplacian_staggered
@@ -217,15 +218,18 @@ def rk3_step_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
     return u_new, v_new
 
 
-@jax.jit(static_argnames=('nu_hyper_ratio', 'slip_walls', 'fast_mode', 'flow_type'))
+@jax.jit(static_argnames=('nu_hyper_ratio', 'slip_walls', 'fast_mode', 'flow_type', 'convection_scheme', 'limiter'))
 def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
                         dx: float, dy: float, mask: jnp.ndarray, U_inf: float = 1.0,
                         nu_sgs: jnp.ndarray = None, nu_hyper_ratio: float = 0.0,
                         slip_walls: bool = True, fast_mode: bool = False,
-                        brinkman_eta: float = 0.01, flow_type: str = 'von_karman') -> Tuple[jnp.ndarray, jnp.ndarray]:
+                        brinkman_eta: float = 0.01, flow_type: str = 'von_karman',
+                        convection_scheme: str = 'upwind1', limiter: str = 'van_leer') -> Tuple[jnp.ndarray, jnp.ndarray]:
     """
     Unified RK2/RK3 step for MAC grid with Brinkman penalization.
     mask: (nx, ny) cell-centered mask
+    convection_scheme: 'upwind1', 'upwind2', 'central' or 'tvd' for u du/dx and v dv/dy
+        (see advection_schemes/convection.py); limiter: 'van_leer' or 'minmod' for 'tvd'
     """
     nx, ny = mask.shape
     chi = 1.0 - mask
@@ -343,9 +347,7 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         u_at_v = interpolate_u_to_v_face(u_work)
         
         # u-momentum advection with proper padding
-        u_pad_x = jnp.pad(u_work, ((1, 1), (0, 0)), mode='wrap')
-        du_dx_back = (u_work - u_pad_x[:-2, :]) / dx
-        du_dx_fwd = (u_pad_x[2:, :] - u_work) / dx
+        du_dx_back, du_dx_fwd = one_sided_derivatives(u_work, dx, 0, convection_scheme, limiter, 'wrap')
         alpha_u = 0.5 * (1 + jnp.tanh(u_work / 0.05))
         adv_u_x = u_work * (alpha_u * du_dx_back + (1 - alpha_u) * du_dx_fwd)
         
@@ -356,9 +358,7 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         adv_u_face = adv_u_x + adv_u_y
         
         # v-momentum advection with proper padding
-        v_pad_y = jnp.pad(v_work, ((0, 0), (1, 1)), mode='wrap')
-        dv_dy_back = (v_work - v_pad_y[:, :-2]) / dy
-        dv_dy_fwd = (v_pad_y[:, 2:] - v_work) / dy
+        dv_dy_back, dv_dy_fwd = one_sided_derivatives(v_work, dy, 1, convection_scheme, limiter, 'wrap')
         alpha_v = 0.5 * (1 + jnp.tanh(v_work / 0.05))
         adv_v_y = v_work * (alpha_v * dv_dy_back + (1 - alpha_v) * dv_dy_fwd)
         
@@ -384,9 +384,7 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         u_at_v = interpolate_u_to_v_face(u_work)
         
         # u-momentum advection with proper padding
-        u_pad_x = jnp.pad(u_work, ((1, 1), (0, 0)), mode='edge')
-        du_dx_back = (u_work - u_pad_x[:-2, :]) / dx
-        du_dx_fwd = (u_pad_x[2:, :] - u_work) / dx
+        du_dx_back, du_dx_fwd = one_sided_derivatives(u_work, dx, 0, convection_scheme, limiter, 'edge')
         alpha_u = 0.5 * (1 + jnp.tanh(u_work / 0.05))
         adv_u_x = u_work * (alpha_u * du_dx_back + (1 - alpha_u) * du_dx_fwd)
         
@@ -400,9 +398,7 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         adv_u_face = adv_u_x + adv_u_y
         
         # v-momentum advection with proper padding
-        v_pad_y = jnp.pad(v_work, ((0, 0), (1, 1)), mode='edge')
-        dv_dy_back = (v_work - v_pad_y[:, :-2]) / dy
-        dv_dy_fwd = (v_pad_y[:, 2:] - v_work) / dy
+        dv_dy_back, dv_dy_fwd = one_sided_derivatives(v_work, dy, 1, convection_scheme, limiter, 'edge')
         alpha_v = 0.5 * (1 + jnp.tanh(v_work / 0.05))
         adv_v_y = v_work * (alpha_v * dv_dy_back + (1 - alpha_v) * dv_dy_fwd)
         

@@ -250,7 +250,7 @@ This aligns with the broader goal:
 
 - Navier‑Stokes (incompressible) finite‑difference solver on collocated or MAC grid.
 - Lattice Boltzmann (D2Q9 / D2Q7) with BGK or MRT collision (low-Mach regime).
-- Advection: RK3, RK2, multiple specialised schemes.
+- Advection: RK3, RK2, multiple specialised schemes. Convective terms: TVD (van Leer limiter, default), second-order upwind, central or first-order upwind (`SimulationParams.convection_scheme`).
 - Pressure projection: FFT (direct DCT-II/FFT solve with the discrete eigenvalues; all flow types), Conjugate Gradient, Multigrid (V‑cycle).
 - Turbulence: Smagorinsky & dynamic Smagorinsky LES.
 - Immersed boundaries: Brinkman penalisation with smooth Heaviside mask.
