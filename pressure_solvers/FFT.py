@@ -1,10 +1,11 @@
 """
 Fast direct Poisson solver for the pressure projection.
 
-This solver gives the same discrete solution as the multigrid, CG and Jacobi
-solvers when they converge, in one direct pass. It solves the 5-point
-Laplacian on the full rectangle (obstacles enter only through the RHS, as in
-the other solvers):
+This solver solves, in one direct pass, the discrete problem that the
+multigrid and CG solvers iterate toward: the 5-point Laplacian on the full
+rectangle (obstacles enter only through the RHS), with these boundary
+conditions. The Jacobi solver is different: for von_karman it also sets
+p = 0 at the inlet, thus its solution is not the same.
 
 - von_karman: Neumann (edge padding) at the inlet and the walls, and
   p = 0 on the outlet row i = nx-1.
@@ -84,6 +85,9 @@ def poisson_fft_dirichlet_neumann(rhs: jnp.ndarray, dx: float, dy: float,
                                   flow_type: FlowType = 'von_karman') -> jnp.ndarray:
     """Solve lap(p) = rhs directly. See the module docstring for the boundary
     conditions of each flow type."""
+    rhs = jnp.asarray(rhs)
+    if not jnp.issubdtype(rhs.dtype, jnp.inexact):
+        rhs = rhs.astype(jnp.result_type(float))  # an integer RHS must not truncate p
     if flow_type == 'von_karman':
         return _solve_neumann_outlet_dirichlet(rhs, dx, dy)
     if flow_type == 'lid_driven_cavity':

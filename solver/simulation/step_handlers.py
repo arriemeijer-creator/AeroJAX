@@ -229,7 +229,8 @@ def _step_mac(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float
             p = self.nn_pressure_model(rhs, mask)
     elif self.sim_params.pressure_solver == 'fft' and FFT_PRESSURE_AVAILABLE:
         # Direct DCT/FFT solve. On the MAC grid div(grad p) is the same 5-point
-        # Laplacian, thus the projected velocity is divergence-free to round-off.
+        # Laplacian, thus the interior cells become divergence-free to round-off
+        # (the boundary updates below still change the boundary cells).
         p = poisson_fft_solve(rhs, mask, dx, dy, flow_type=self.sim_params.flow_type)
     else:
         p = poisson_multigrid_mac(rhs, mask, dx, dy, v_cycles=self.sim_params.multigrid_v_cycles,

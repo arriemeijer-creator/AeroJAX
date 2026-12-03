@@ -110,7 +110,7 @@ A semi-transparent overlay provides instant access to the most frequent interact
 | Hyper ν | Hyperviscosity (0‑0.05) - improves stability for under‑resolved turbulence. |
 | Fast Mode (RK2) | Switches from RK3 to RK2 - faster but less accurate. |
 | LES | Enable, choose Smagorinsky or dynamic Smagorinsky. Apply live. |
-| Pressure Solver | Multigrid, CG (iteration-dependent; slower for poorly conditioned systems), FFT (exact direct DCT/FFT solve for all flow types, also with obstacles; on the MAC grid it gives a divergence-free velocity to round-off), Jacobi - requires sim restart. |
+| Pressure Solver | Multigrid, CG (iteration-dependent; slower for poorly conditioned systems), FFT (exact direct DCT/FFT solve of the 5-point pressure equation for all flow types, also with obstacles; for von Kármán flow on the MAC grid the interior cells become divergence-free to round-off, while the boundary updates after the projection still add divergence in the boundary cells), Jacobi - requires sim restart. |
 
 ### Boundary conditions
 
