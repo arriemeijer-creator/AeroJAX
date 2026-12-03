@@ -52,6 +52,14 @@ Python 3.11+
 >python -m pip install --upgrade "jax[cuda12]" #For CUDA 12
 >python -m pip install --upgrade "jax[cuda13]" #For CUDA 13
 >```
+
+> Optional Intel GPU (Arc) acceleration, experimental JAX plugin (Linux/WSL2, Python 3.12+)
+> ```bash
+>python -m pip install --upgrade "jax[oneapi]"
+>```
+
+> AeroJAX runs on the CPU by default. To select a device, set `JAX_PLATFORMS` before you start AeroJAX:
+> `JAX_PLATFORMS=cuda`, `JAX_PLATFORMS=oneapi` or `JAX_PLATFORMS=cpu`.
 ## The GUI
 
 <div align="center">
