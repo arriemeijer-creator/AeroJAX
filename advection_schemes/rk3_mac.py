@@ -341,15 +341,6 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
             return 0.5 * (1 + jnp.tanh(vel / 0.05))
         return (vel > 0).astype(vel.dtype)
 
-    def periodic_derivatives(f, h, axis):
-        """One-sided derivatives on a periodic face array whose first and last faces are the same
-        physical face: compute on the unique faces, then copy the seam value to the last face."""
-        n = f.shape[axis] - 1
-        d_pos, d_neg = one_sided_derivatives(jnp.take(f, jnp.arange(n), axis=axis), h, axis,
-                                             convection_scheme, limiter, 'wrap')
-        close = lambda d: jnp.concatenate([d, jnp.take(d, jnp.arange(1), axis=axis)], axis=axis)
-        return close(d_pos), close(d_neg)
-
     def upwind_advection_face_periodic(u_in, v_in):
         """Compute advection directly on faces for periodic boundaries
         Uses BC-compliant fields and proper padding for stability.
@@ -364,7 +355,10 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         u_at_v = interpolate_u_to_v_face(u_work)
         
         # u-momentum advection with proper padding
-        du_dx_back, du_dx_fwd = periodic_derivatives(u_work, dx, 0)
+        # Known limitation: the periodic MAC path does not keep the seam faces u[0] and u[nx]
+        # equal (grad_x_staggered pads with 'edge', the BCs do not copy the seam). A stencil on the
+        # unique faces alone lets u[nx] drift and diverges, so the stencil wraps over all nx+1 faces.
+        du_dx_back, du_dx_fwd = one_sided_derivatives(u_work, dx, 0, convection_scheme, limiter, 'wrap')
         alpha_u = upwind_weight(u_work)
         adv_u_x = u_work * (alpha_u * du_dx_back + (1 - alpha_u) * du_dx_fwd)
         
@@ -375,7 +369,7 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         adv_u_face = adv_u_x + adv_u_y
         
         # v-momentum advection with proper padding
-        dv_dy_back, dv_dy_fwd = periodic_derivatives(v_work, dy, 1)
+        dv_dy_back, dv_dy_fwd = one_sided_derivatives(v_work, dy, 1, convection_scheme, limiter, 'wrap')
         alpha_v = upwind_weight(v_work)
         adv_v_y = v_work * (alpha_v * dv_dy_back + (1 - alpha_v) * dv_dy_fwd)
         
