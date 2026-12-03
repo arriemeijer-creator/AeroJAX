@@ -161,12 +161,8 @@ def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx
             # Use Conjugate Gradient solver
             p = poisson_cg_solve(rhs, mask, dx, dy, maxiter=500, tol=1e-6, flow_type=flow_type)
         elif pressure_solver == 'fft' and FFT_PRESSURE_AVAILABLE:
-            # Use FFT-based solver
+            # Direct DCT/FFT solve (exact, also with obstacles)
             p = poisson_fft_solve(rhs, mask, dx, dy, flow_type=flow_type)
-            # FFT returns None if obstacles are present - fall back to multigrid
-            if p is None:
-                from pressure_solvers.multigrid_solver_mac import poisson_multigrid_mac
-                p = poisson_multigrid_mac(rhs, mask, dx, dy, v_cycles=v_cycles, flow_type=flow_type)
         else:
             # Use MAC pressure solver
             from pressure_solvers.multigrid_solver_mac import poisson_multigrid_mac
@@ -208,11 +204,8 @@ def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx
             # Use Conjugate Gradient solver
             p = poisson_cg_solve(rhs, mask, dx, dy, maxiter=500, tol=1e-6, flow_type=flow_type)
         elif pressure_solver == 'fft' and FFT_PRESSURE_AVAILABLE:
-            # Use FFT-based solver
+            # Direct DCT/FFT solve (exact, also with obstacles)
             p = poisson_fft_solve(rhs, mask, dx, dy, flow_type=flow_type)
-            # FFT returns None if obstacles are present - fall back to multigrid
-            if p is None:
-                p = poisson_multigrid(rhs, mask, dx, dy, v_cycles=v_cycles, flow_type=flow_type)
         else:
             # Use collocated pressure solver
             p = poisson_multigrid(rhs, mask, dx, dy, v_cycles=v_cycles, flow_type=flow_type)

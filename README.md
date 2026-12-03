@@ -110,7 +110,7 @@ A semi-transparent overlay provides instant access to the most frequent interact
 | Hyper ν | Hyperviscosity (0‑0.05) - improves stability for under‑resolved turbulence. |
 | Fast Mode (RK2) | Switches from RK3 to RK2 - faster but less accurate. |
 | LES | Enable, choose Smagorinsky or dynamic Smagorinsky. Apply live. |
-| Pressure Solver | Multigrid, CG (iteration-dependent; slower for poorly conditioned systems), FFT (for periodic BCs like LDC), Jacobi - requires sim restart. |
+| Pressure Solver | Multigrid, CG (iteration-dependent; slower for poorly conditioned systems), FFT (exact direct DCT/FFT solve for all flow types, also with obstacles; on the MAC grid it gives a divergence-free velocity to round-off), Jacobi - requires sim restart. |
 
 ### Boundary conditions
 
@@ -251,7 +251,7 @@ This aligns with the broader goal:
 - Navier‑Stokes (incompressible) finite‑difference solver on collocated or MAC grid.
 - Lattice Boltzmann (D2Q9 / D2Q7) with BGK or MRT collision (low-Mach regime).
 - Advection: RK3, RK2, multiple specialised schemes.
-- Pressure projection: FFT (periodic), Conjugate Gradient, Multigrid (V‑cycle).
+- Pressure projection: FFT (direct DCT-II/FFT solve with the discrete eigenvalues; all flow types), Conjugate Gradient, Multigrid (V‑cycle).
 - Turbulence: Smagorinsky & dynamic Smagorinsky LES.
 - Immersed boundaries: Brinkman penalisation with smooth Heaviside mask.
 - Differentiability: Every step is JAX‑native. Use jax.grad to optimise shapes and controls.  This enables gradient-based inverse design and future differentiable control workflows.

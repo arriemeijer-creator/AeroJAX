@@ -114,12 +114,8 @@ def _step_collocated(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt
         p = poisson_cg_solve(rhs, mask, dx, dy, maxiter=self.sim_params.pressure_max_iter, 
                             tol=self.sim_params.pressure_tolerance, flow_type=self.sim_params.flow_type)
     elif self.sim_params.pressure_solver == 'fft' and FFT_PRESSURE_AVAILABLE:
-        # Use FFT-based solver
+        # Direct DCT/FFT solve (exact, also with obstacles)
         p = poisson_fft_solve(rhs, mask, dx, dy, flow_type=self.sim_params.flow_type)
-        # FFT returns None if obstacles are present - fall back to multigrid
-        if p is None:
-            p = poisson_multigrid(rhs, mask, dx, dy, v_cycles=self.sim_params.multigrid_v_cycles, 
-                                  flow_type=self.sim_params.flow_type)
     else:
         # Use collocated pressure solver
         p = poisson_multigrid(rhs, mask, dx, dy, v_cycles=self.sim_params.multigrid_v_cycles, 
@@ -231,10 +227,14 @@ def _step_mac(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float
             p = self.nn_pressure_model(rhs, mask, u=u_star, v=v_star)
         else:
             p = self.nn_pressure_model(rhs, mask)
+    elif self.sim_params.pressure_solver == 'fft' and FFT_PRESSURE_AVAILABLE:
+        # Direct DCT/FFT solve. On the MAC grid div(grad p) is the same 5-point
+        # Laplacian, thus the projected velocity is divergence-free to round-off.
+        p = poisson_fft_solve(rhs, mask, dx, dy, flow_type=self.sim_params.flow_type)
     else:
-        p = poisson_multigrid_mac(rhs, mask, dx, dy, v_cycles=self.sim_params.multigrid_v_cycles, 
+        p = poisson_multigrid_mac(rhs, mask, dx, dy, v_cycles=self.sim_params.multigrid_v_cycles,
                                   flow_type=self.sim_params.flow_type)
-    
+
     # Pressure correction
     if self.sim_params.flow_type == 'von_karman' or self.sim_params.flow_type == 'lid_driven_cavity':
         dp_dx = grad_x_nonperiodic_staggered(p, dx)
