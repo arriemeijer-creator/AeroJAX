@@ -229,6 +229,10 @@ def _step_mac(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float
     # projection adds an O(1) divergence (with stage projection, the next stage divides it by
     # h ~ dt, which gives a pressure ~ 1/dt).
     channel_bc = self.sim_params.flow_type == 'von_karman'
+    # Lid-driven cavity: the same idea; all four normal faces are zero, the lid enters through the
+    # ghost values in the kernel (advection_schemes/rk3_mac.py), and nothing is overwritten after
+    # the correction.
+    cavity_bc = self.sim_params.flow_type == 'lid_driven_cavity'
     if self.sim_params.flow_type == 'von_karman':
         # Startup ramp - use cubic (smoothstep) for gentler initial ramp
         if self.iteration >= self.startup_ramp_steps:
@@ -241,6 +245,11 @@ def _step_mac(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float
         """Pressure solve, correction u - h grad p and boundary conditions."""
         if channel_bc:
             u_star = u_star.at[0, :].set(inlet_velocity)
+            v_star = v_star.at[:, 0].set(0.0)
+            v_star = v_star.at[:, -1].set(0.0)
+        elif cavity_bc:
+            u_star = u_star.at[0, :].set(0.0)
+            u_star = u_star.at[-1, :].set(0.0)
             v_star = v_star.at[:, 0].set(0.0)
             v_star = v_star.at[:, -1].set(0.0)
         # Divergence
@@ -293,21 +302,6 @@ def _step_mac(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float
             # where the pressure is the Dirichlet value p = 0 and the constraint does not apply.
             u_corr = u_corr.at[-1, :].set(u_corr[-2, :])
             v_corr = v_corr.at[-1, :].set(v_corr[-2, :])
-        elif self.sim_params.flow_type == 'lid_driven_cavity':
-            # Apply lid-driven cavity boundary conditions
-            lid_velocity = self.flow.U_inf if hasattr(self.flow, 'U_inf') else 1.0
-            # Top wall: moving lid
-            u_corr = u_corr.at[:, -1].set(lid_velocity)
-            v_corr = v_corr.at[:, -1].set(0.0)
-            # Bottom wall: no-slip
-            u_corr = u_corr.at[:, 0].set(0.0)
-            v_corr = v_corr.at[:, 0].set(0.0)
-            # Left wall: no-slip
-            u_corr = u_corr.at[0, :].set(0.0)
-            v_corr = v_corr.at[0, :].set(0.0)
-            # Right wall: no-slip
-            u_corr = u_corr.at[-1, :].set(0.0)
-            v_corr = v_corr.at[-1, :].set(0.0)
         elif self.sim_params.flow_type == 'taylor_green':
             # Periodic: keep the seam faces equal to the first faces
             u_corr = u_corr.at[-1, :].set(u_corr[0, :])

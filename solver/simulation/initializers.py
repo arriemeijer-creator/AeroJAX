@@ -38,8 +38,8 @@ def _initialize_cavity_flow(self):
         # MAC staggered grid: u at (nx+1, ny), v at (nx, ny+1)
         self.u = jnp.zeros((self.grid.nx + 1, self.grid.ny))
         self.v = jnp.zeros((self.grid.nx, self.grid.ny + 1))
-        # Apply lid boundary condition at top (u at y-faces)
-        self.u = self.u.at[:, -1].set(lid_velocity)
+        # Start from rest: the lid velocity enters through the ghost values of the step
+        # (advection_schemes/rk3_mac.py), not through the top u row (half a cell below the lid)
     else:
         # Collocated grid: u and v at (nx, ny)
         self.u = jnp.zeros((self.grid.nx, self.grid.ny))

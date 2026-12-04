@@ -250,6 +250,29 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
     # (u in the wall rows, v in the first and last columns) are unknowns: their boundary conditions
     # come from ghost values (walls: even for slip, odd for no-slip; inlet v = 0: odd; outlet: even).
     channel = flow_type == 'von_karman'
+    # Lid-driven cavity: always no-slip. All four normal faces are zero (prescribed); the tangential
+    # samples are unknowns with odd ghosts, and the lid enters only through its ghost 2*U_lid - u.
+    cavity = flow_type == 'lid_driven_cavity'
+    walled = channel or cavity
+    # Ghost rule for the tangential samples: ghost = sign * (mirrored sample) + offset.
+    # u at the bottom/top walls (y), v at the left/right ends (x).
+    if cavity:
+        ghost_u_y = ((-1.0, 0.0), (-1.0, 2.0 * U_inf))
+        ghost_v_x = ((-1.0, 0.0), (-1.0, 0.0))
+        normal_pad = 'odd'      # wide advection stencils reflect oddly across the zero wall faces
+    else:
+        wall_sign = 1.0 if slip_walls else -1.0
+        ghost_u_y = ((wall_sign, 0.0), (wall_sign, 0.0))
+        ghost_v_x = ((-1.0, 0.0), (1.0, 0.0))  # inlet v = 0, outlet zero gradient
+        normal_pad = 'edge'
+
+    def pad_ghost(f, axis, ghosts, lift=True):
+        """Pad one ghost layer on both ends of an axis. lift=False drops the offsets (for fields
+        that are not velocities, such as the Laplacian in the hyperviscosity term)."""
+        (s0, o0), (s1, o1) = ghosts
+        first = s0 * jnp.take(f, jnp.arange(1), axis=axis) + (o0 if lift else 0.0)
+        last = s1 * jnp.take(f, jnp.arange(f.shape[axis] - 1, f.shape[axis]), axis=axis) + (o1 if lift else 0.0)
+        return jnp.concatenate([first, f, last], axis=axis)
 
     def unique_faces(f, axis):
         return jnp.take(f, jnp.arange(f.shape[axis] - 1), axis=axis)
@@ -286,7 +309,7 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
     def grad_y_face(f_face):
         return (f_face[:, 1:] - f_face[:, :-1]) / dy
     
-    def laplacian_face(f_face, axis):
+    def laplacian_face(f_face, axis, lift=True):
         """Laplacian at face locations with proper ghost cell padding for BCs"""
         if periodic:
             # axis 0: u on x-faces (seam along x); axis 1: v on y-faces (seam along y)
@@ -294,17 +317,11 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
             lap = ((jnp.roll(f, -1, 0) + jnp.roll(f, 1, 0) - 2 * f) / dx**2 +
                    (jnp.roll(f, -1, 1) + jnp.roll(f, 1, 1) - 2 * f) / dy**2)
             return close_seam(lap, axis)
-        if channel:
+        if walled:
             if axis == 0:  # u: wall ghosts in y; the x boundary faces are prescribed
-                f_y = jnp.pad(f_face, ((0, 0), (1, 1)), mode='edge')
-                if not slip_walls:
-                    f_y = f_y.at[:, 0].set(-f_face[:, 0])
-                    f_y = f_y.at[:, -1].set(-f_face[:, -1])
-                f_padded = jnp.pad(f_y, ((1, 1), (0, 0)), mode='edge')
-            else:  # v: inlet v = 0 (odd ghost), outlet zero gradient (even ghost); wall faces prescribed
-                f_x = jnp.pad(f_face, ((1, 1), (0, 0)), mode='edge')
-                f_x = f_x.at[0, :].set(-f_face[0, :])
-                f_padded = jnp.pad(f_x, ((0, 0), (1, 1)), mode='edge')
+                f_padded = jnp.pad(pad_ghost(f_face, 1, ghost_u_y, lift), ((1, 1), (0, 0)), mode='edge')
+            else:  # v: end ghosts in x; the y wall faces are prescribed
+                f_padded = jnp.pad(pad_ghost(f_face, 0, ghost_v_x, lift), ((0, 0), (1, 1)), mode='edge')
             lap_x = (f_padded[2:, 1:-1] + f_padded[:-2, 1:-1] - 2*f_face) / dx**2
             lap_y = (f_padded[1:-1, 2:] + f_padded[1:-1, :-2] - 2*f_face) / dy**2
             return lap_x + lap_y
@@ -454,40 +471,39 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         
         return adv_u_face * mask_u, adv_v_face * mask_v
 
-    def advection_face_channel(u_in, v_in):
-        """Advection for the von Karman channel. It uses the stage values as they are (no boundary
-        overwrite) and ghost values for the tangential derivatives at the walls and the inlet."""
+    def advection_face_walled(u_in, v_in):
+        """Advection for the channel and the cavity. It uses the stage values as they are (no boundary
+        overwrite) and the ghost rule for the tangential derivatives and interpolations."""
         mask_u = interpolate_to_x_face(mask)
         mask_v = interpolate_to_y_face(mask)
-        wall_sign = 1.0 if slip_walls else -1.0
 
-        # v at the u-faces: inlet v = 0 (odd ghost of the cell-centre v), outlet zero gradient
+        # v at the u-faces from the cell-centre v with the end ghosts in x
         v_center = 0.5 * (v_in[:, 1:] + v_in[:, :-1])
-        v_c = jnp.concatenate([-v_center[:1], v_center, v_center[-1:]], axis=0)
+        v_c = pad_ghost(v_center, 0, ghost_v_x)
         v_at_u = 0.5 * (v_c[1:] + v_c[:-1])
         u_at_v = interpolate_u_to_v_face(u_in)
 
-        # u du/dx (u faces in x are prescribed at both ends) + v du/dy with wall ghosts
-        du_dx_back, du_dx_fwd = one_sided_derivatives(u_in, dx, 0, convection_scheme, limiter, 'edge')
+        # u du/dx (the x end faces are prescribed) + v du/dy with the wall ghosts
+        du_dx_back, du_dx_fwd = one_sided_derivatives(u_in, dx, 0, convection_scheme, limiter, normal_pad)
         alpha_u = upwind_weight(u_in)
         adv_u_x = u_in * (alpha_u * du_dx_back + (1 - alpha_u) * du_dx_fwd)
-        u_y = jnp.concatenate([wall_sign * u_in[:, :1], u_in, wall_sign * u_in[:, -1:]], axis=1)
+        u_y = pad_ghost(u_in, 1, ghost_u_y)
         du_dy = (u_y[:, 2:] - u_y[:, :-2]) / (2.0 * dy)
         adv_u_face = adv_u_x + v_at_u * du_dy
 
-        # v dv/dy (wall faces prescribed) + u dv/dx with the inlet (odd) and outlet (even) ghosts
-        dv_dy_back, dv_dy_fwd = one_sided_derivatives(v_in, dy, 1, convection_scheme, limiter, 'edge')
+        # v dv/dy (the y wall faces are prescribed) + u dv/dx with the end ghosts
+        dv_dy_back, dv_dy_fwd = one_sided_derivatives(v_in, dy, 1, convection_scheme, limiter, normal_pad)
         alpha_v = upwind_weight(v_in)
         adv_v_y = v_in * (alpha_v * dv_dy_back + (1 - alpha_v) * dv_dy_fwd)
-        v_x = jnp.concatenate([-v_in[:1], v_in, v_in[-1:]], axis=0)
+        v_x = pad_ghost(v_in, 0, ghost_v_x)
         dv_dx = (v_x[2:] - v_x[:-2]) / (2.0 * dx)
         adv_v_face = u_at_v * dv_dx + adv_v_y
 
         return adv_u_face * mask_u, adv_v_face * mask_v
 
     # Select advection function based on flow_type
-    if channel:
-        upwind_fn = advection_face_channel
+    if walled:
+        upwind_fn = advection_face_walled
     elif use_nonperiodic:
         upwind_fn = upwind_advection_face_nonperiodic
     else:
@@ -526,14 +542,16 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
 
         if nu_hyper_ratio > 0:
             nu_hyper = nu * nu_hyper_ratio * (dx * dy)
-            biharmonic_u = laplacian_face(lap_u, 0)
-            biharmonic_v = laplacian_face(lap_v, 1)
+            biharmonic_u = laplacian_face(lap_u, 0, lift=False)
+            biharmonic_v = laplacian_face(lap_v, 1, lift=False)
             rhs_u = rhs_u - nu_hyper * biharmonic_u
             rhs_v = rhs_v - nu_hyper * biharmonic_v
 
-        if channel:
+        if walled:
             # Prescribed normal faces keep their values through the stages
             rhs_u = rhs_u.at[0, :].set(0.0)
+            if cavity:
+                rhs_u = rhs_u.at[-1, :].set(0.0)
             rhs_v = rhs_v.at[:, 0].set(0.0)
             rhs_v = rhs_v.at[:, -1].set(0.0)
         return rhs_u, rhs_v
@@ -573,7 +591,7 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
             u_new, v_new, p3 = projector(u_new, v_new, (2.0 / 3.0) * dt)
             # Pressure of the whole step: u_new contains dt*(grad p1/6 + grad p2/6 + 2 grad p3/3)
             return u_new, v_new, p1 / 6.0 + p2 / 6.0 + (2.0 / 3.0) * p3
-        if not channel:
+        if not walled:
             u_new, v_new = apply_boundary_conditions_mac(u_new, v_new)
         return u_new, v_new
     
@@ -596,7 +614,7 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
             u_new, v_new, p2 = projector(u_new, v_new, 0.5 * dt)
             # u_new contains only 0.5*dt*grad p2, thus the pressure of the whole step is p2 / 2
             return u_new, v_new, 0.5 * p2
-        if not channel:
+        if not walled:
             u_new, v_new = apply_boundary_conditions_mac(u_new, v_new)
         return u_new, v_new
     

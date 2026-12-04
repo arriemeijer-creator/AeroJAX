@@ -51,7 +51,16 @@ def one_sided_derivatives(f, h, axis, scheme='upwind1', limiter='van_leer', pad_
     """
     pad = [(0, 0)] * f.ndim
     pad[axis] = (2, 2)
-    fp = jnp.pad(f, pad, mode=pad_mode)
+    if pad_mode == 'odd':
+        # Odd reflection about the end samples, which are zero wall faces: f_{-k} = -f_{k}
+        fp = jnp.pad(f, pad, mode='reflect')
+        n_all = fp.shape[axis]
+        sign = jnp.ones(n_all).at[:2].set(-1.0).at[-2:].set(-1.0)
+        shape = [1] * f.ndim
+        shape[axis] = n_all
+        fp = fp * sign.reshape(shape)
+    else:
+        fp = jnp.pad(f, pad, mode=pad_mode)
     n = f.shape[axis]
 
     def sh(k):  # f_{i+k}
