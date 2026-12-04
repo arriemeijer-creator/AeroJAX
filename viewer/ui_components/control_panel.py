@@ -821,7 +821,7 @@ class ControlPanel(QWidget):
         boundary_layout = QVBoxLayout()
         slip_row = QHBoxLayout()
         self.slip_walls_checkbox = QCheckBox("Slip Walls")
-        self.slip_walls_checkbox.setChecked(True)
+        self.slip_walls_checkbox.setChecked(False)  # default no-slip walls (solver default)
         slip_row.addWidget(self.slip_walls_checkbox)
         slip_row.addStretch()
         boundary_layout.addLayout(slip_row)

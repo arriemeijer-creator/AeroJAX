@@ -862,6 +862,9 @@ class BaselineViewerRefactored(QMainWindow, ParameterHandlers, DisplayManager, F
             new_solver = LBMSolver(new_grid, new_flow, new_geom, new_sim_params)
         else:
             new_solver = BaselineSolver(new_grid, new_flow, new_geom, new_sim_params)
+            # Keep the wall type of the old solver (the GUI checkbox state)
+            new_solver.slip_walls = getattr(self.solver, 'slip_walls', False)
+            new_solver._step_jit = new_solver.get_step_jit()
         
         # Replace old solver
         self.solver = new_solver

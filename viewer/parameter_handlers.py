@@ -1260,6 +1260,9 @@ class ParameterHandlers:
                     sim_params=current_sim_params,
                     dt=current_dt
                 )
+                # Keep the wall type of the old solver (the GUI checkbox state)
+                new_solver.slip_walls = getattr(self.solver, 'slip_walls', False)
+                new_solver._step_jit = new_solver.get_step_jit()
                 print("Created Navier-Stokes solver")
             
             # Update solver reference

@@ -208,7 +208,8 @@ class BaselineSolver:
         self.nu_hyper_ratio = re_params['nu_hyper_ratio']
         
         # Wall boundary condition (slip vs no-slip)
-        self.slip_walls = True  # Default to slip walls
+        # Default no-slip walls: the validated configuration (FluidX3D comparison) uses them
+        self.slip_walls = False
         
         # Initialize SDF (will be set in _compute_mask)
         self.sdf = None

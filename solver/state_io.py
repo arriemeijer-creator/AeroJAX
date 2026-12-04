@@ -156,7 +156,7 @@ class StateIO:
             'sdf': to_numpy(solver.sdf) if hasattr(solver, 'sdf') and solver.sdf is not None else None,
             
             # Solver state (may not exist on LBMSolver)
-            'slip_walls': getattr(solver, 'slip_walls', True),
+            'slip_walls': getattr(solver, 'slip_walls', False),
             'nu_hyper_ratio': float(getattr(solver, 'nu_hyper_ratio', 0.0)),
             'enable_scalar_update': getattr(solver, 'enable_scalar_update', True),
             'compute_airfoil_metrics': getattr(solver, 'compute_airfoil_metrics', False),
