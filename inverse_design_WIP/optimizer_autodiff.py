@@ -105,7 +105,7 @@ class InverseDesigner:
             c=jnp.array(self.solver.c),
             dt=jnp.array(self.solver.dt),
             iteration=0,
-            grid_type='collocated',
+            grid_type=self.solver.sim_params.grid_type,
             integral=0.0,
             prev_error=0.0
         )

@@ -24,7 +24,8 @@ class SimState:
     c: jnp.ndarray  # Scalar dye field (always cell-centered)
     dt: float
     iteration: int
-    grid_type: str = 'collocated'  # 'collocated' or 'mac'
+    # 'collocated' or 'mac'. Static PyTree metadata (not a JAX array leaf), so jit, scan and grad accept the state.
+    grid_type: str = field(default='collocated', metadata=dict(static=True))
     # PID controller internal state
     integral: float = 0.0
     prev_error: float = 0.0
