@@ -1,6 +1,7 @@
 import jax
 import jax.numpy as jnp
 from typing import Tuple
+from advection_schemes.convection import one_sided_derivatives
 
 @jax.jit(static_argnames=('nu_hyper_ratio', 'slip_walls', 'flow_type'))
 def rk3_step_simple_new(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
@@ -172,12 +173,14 @@ def rk3_step_simple_new(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
     return u_new, v_new
 
 
-@jax.jit(static_argnames=('nu_hyper_ratio', 'slip_walls', 'fast_mode', 'flow_type'))
+@jax.jit(static_argnames=('nu_hyper_ratio', 'slip_walls', 'fast_mode', 'flow_type', 'convection_scheme', 'limiter', 'projector'))
 def rk_step_unified(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
                     dx: float, dy: float, mask: jnp.ndarray, sdf: jnp.ndarray = None, U_inf: float = 1.0,
                     nu_sgs: jnp.ndarray = None, nu_hyper_ratio: float = 0.0,
                     slip_walls: bool = True, fast_mode: bool = False, brinkman_eta: float = 0.01,
-                    flow_type: str = 'von_karman') -> Tuple[jnp.ndarray, jnp.ndarray]:
+                    flow_type: str = 'von_karman', convection_scheme: str = 'upwind1',
+                    limiter: str = 'van_leer',
+                    projector=None) -> Tuple[jnp.ndarray, jnp.ndarray]:
     """
     Unified step function that switches between RK3 (Scientific) and RK2 (Fast) using jax.lax.cond.
     Uses implicit Brinkman penalization to avoid upstream artifacts.
@@ -187,6 +190,8 @@ def rk_step_unified(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         brinkman_eta: Brinkman damping parameter for implicit penalization
         sdf: Signed distance function for Brinkman penalization (if provided, uses SDF-based penalization)
         flow_type: Flow type for boundary conditions ('von_karman' or 'lid_driven_cavity')
+        convection_scheme: 'upwind1', 'upwind2', 'central' or 'tvd' for the advection terms
+            (see advection_schemes/convection.py); limiter: 'van_leer' or 'minmod' for 'tvd'
     """
 
     nx, ny = u.shape
@@ -285,16 +290,12 @@ def rk_step_unified(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         # Advection and diffusion only (no penalization in explicit part)
         # Use upwind scheme to eliminate Gibbs oscillations
         def upwind_advection(field, vel_u, vel_v):
-            # X-direction upwind with periodic or non-periodic boundaries
-            f_padded = jnp.pad(field, ((1, 1), (0, 0)), mode=pad_mode)
-            f_x = jnp.where(vel_u > 0,
-                            vel_u * (field - f_padded[:-2, :]) / dx,
-                            vel_u * (f_padded[2:, :] - field) / dx)
-            # Y-direction upwind with periodic or non-periodic boundaries
-            f_padded_y = jnp.pad(field, ((0, 0), (1, 1)), mode=pad_mode)
-            f_y = jnp.where(vel_v > 0,
-                            vel_v * (field - f_padded_y[:, :-2]) / dy,
-                            vel_v * (f_padded_y[:, 2:] - field) / dy)
+            # X-direction upwind-biased derivative with periodic or non-periodic boundaries
+            fx_pos, fx_neg = one_sided_derivatives(field, dx, 0, convection_scheme, limiter, pad_mode)
+            f_x = vel_u * jnp.where(vel_u > 0, fx_pos, fx_neg)
+            # Y-direction upwind-biased derivative with periodic or non-periodic boundaries
+            fy_pos, fy_neg = one_sided_derivatives(field, dy, 1, convection_scheme, limiter, pad_mode)
+            f_y = vel_v * jnp.where(vel_v > 0, fy_pos, fy_neg)
             return f_x + f_y
 
         advection_u = upwind_advection(u_in, u_in, v_in)
@@ -317,16 +318,21 @@ def rk_step_unified(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         k1u, k1v = compute_rhs_explicit(u, v)
         u2 = (u + dt * k1u) / (1 + dt * chi / eta)
         v2 = (v + dt * k1v) / (1 + dt * chi / eta)
+        if projector is not None:
+            u2, v2, p1 = projector(u2, v2, dt)
         # Stage 2
+        # SSP-RK3: u3 = 3/4 u + 1/4 (u2 + dt k2), u_new = 1/3 u + 2/3 (u3 + dt k3)
         k2u, k2v = compute_rhs_explicit(u2, v2)
-        u_star = u + dt * k2u
-        v_star = v + dt * k2v
+        u_star = u2 + dt * k2u
+        v_star = v2 + dt * k2v
         u3 = (0.75 * u + 0.25 * u_star) / (1 + dt * chi / eta)
         v3 = (0.75 * v + 0.25 * v_star) / (1 + dt * chi / eta)
+        if projector is not None:
+            u3, v3, p2 = projector(u3, v3, 0.25 * dt)
         # Stage 3
         k3u, k3v = compute_rhs_explicit(u3, v3)
-        u_star = u + dt * k3u
-        v_star = v + dt * k3v
+        u_star = u3 + dt * k3u
+        v_star = v3 + dt * k3v
         u_new = ((1/3) * u + (2/3) * u_star) / (1 + dt * chi / eta)
         v_new = ((1/3) * v + (2/3) * v_star) / (1 + dt * chi / eta)
         # Hard mask zeroing: force velocities to zero inside solid (mask < 0.5)
@@ -334,6 +340,10 @@ def rk_step_unified(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         u_new = jnp.where(mask > 0.5, u_new, 0.0)
         v_new = jnp.where(mask > 0.5, v_new, 0.0)
         u_new, v_new = apply_boundary_conditions(u_new, v_new)
+        if projector is not None:
+            u_new, v_new, p3 = projector(u_new, v_new, (2.0 / 3.0) * dt)
+            # Pressure of the whole step: u_new contains dt*(grad p1/6 + grad p2/6 + 2 grad p3/3)
+            return u_new, v_new, p1 / 6.0 + p2 / 6.0 + (2.0 / 3.0) * p3
         return u_new, v_new
 
     def rk2_step():
@@ -341,6 +351,8 @@ def rk_step_unified(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         k1u, k1v = compute_rhs_explicit(u, v)
         u_star = (u + dt * k1u) / (1 + dt * chi / eta)
         v_star = (v + dt * k1v) / (1 + dt * chi / eta)
+        if projector is not None:
+            u_star, v_star, _ = projector(u_star, v_star, dt)
         # Stage 2
         k2u, k2v = compute_rhs_explicit(u_star, v_star)
         u_new = (u + 0.5 * dt * (k1u + k2u)) / (1 + dt * chi / eta)
@@ -350,9 +362,12 @@ def rk_step_unified(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
         u_new = jnp.where(mask > 0.5, u_new, 0.0)
         v_new = jnp.where(mask > 0.5, v_new, 0.0)
         u_new, v_new = apply_boundary_conditions(u_new, v_new)
+        if projector is not None:
+            u_new, v_new, p2 = projector(u_new, v_new, 0.5 * dt)
+            # u_new contains only 0.5*dt*grad p2, thus the pressure of the whole step is p2 / 2
+            return u_new, v_new, 0.5 * p2
         return u_new, v_new
 
     # Use jax.lax.cond to switch between RK3 and RK2 without recompilation
-    u_new, v_new = jax.lax.cond(fast_mode, rk2_step, rk3_step)
-
-    return u_new, v_new
+    # (u, v), or (u, v, p) with a projector
+    return jax.lax.cond(fast_mode, rk2_step, rk3_step)

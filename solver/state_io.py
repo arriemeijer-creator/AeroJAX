@@ -13,6 +13,7 @@ import pickle
 import json
 from pathlib import Path
 from typing import Optional, Dict, Any
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -51,18 +52,20 @@ class StateIO:
         
         # Check solver type and extract state accordingly
         if hasattr(solver, 'state'):
-            # BaselineSolver has a state attribute
+            # BaselineSolver: one snapshot of the live fields, so that all fields come from the same
+            # step (call save_state between steps, not while a step updates the solver)
+            st = solver.state
             sim_state_data = {
-                'u': to_numpy(solver.state.u),
-                'v': to_numpy(solver.state.v),
-                'c': to_numpy(solver.state.c),
-                'u_prev': to_numpy(solver.state.u_prev),
-                'v_prev': to_numpy(solver.state.v_prev),
-                'dt': float(solver.state.dt),
-                'iteration': int(solver.state.iteration),
-                'grid_type': solver.state.grid_type,
-                'integral': float(solver.state.integral),
-                'prev_error': float(solver.state.prev_error),
+                'u': to_numpy(st.u),
+                'v': to_numpy(st.v),
+                'c': to_numpy(st.c),
+                'u_prev': to_numpy(st.u_prev),
+                'v_prev': to_numpy(st.v_prev),
+                'dt': float(st.dt),
+                'iteration': int(st.iteration),
+                'grid_type': st.grid_type,
+                'integral': float(st.integral),
+                'prev_error': float(st.prev_error),
             }
             solver_type = 'baseline'
         else:
@@ -118,6 +121,8 @@ class StateIO:
                 'solver_type': solver.sim_params.solver_type,
                 'advection_scheme': solver.sim_params.advection_scheme,
                 'limiter': solver.sim_params.limiter,
+                'convection_scheme': solver.sim_params.convection_scheme,
+                'stage_projection': bool(getattr(solver.sim_params, 'stage_projection', False)),
                 'weno_epsilon': solver.sim_params.weno_epsilon,
                 'max_cfl': solver.sim_params.max_cfl,
                 'adaptive_dt': solver.sim_params.adaptive_dt,
@@ -154,7 +159,7 @@ class StateIO:
             'sdf': to_numpy(solver.sdf) if hasattr(solver, 'sdf') and solver.sdf is not None else None,
             
             # Solver state (may not exist on LBMSolver)
-            'slip_walls': getattr(solver, 'slip_walls', True),
+            'slip_walls': getattr(solver, 'slip_walls', False),
             'nu_hyper_ratio': float(getattr(solver, 'nu_hyper_ratio', 0.0)),
             'enable_scalar_update': getattr(solver, 'enable_scalar_update', True),
             'compute_airfoil_metrics': getattr(solver, 'compute_airfoil_metrics', False),
@@ -165,7 +170,7 @@ class StateIO:
         if include_metadata:
             state_dict['metadata'] = {
                 'history': to_numpy(solver.history),
-                'iteration': solver.iteration,
+                'iteration': sim_state_data['iteration'],   # the iteration of the saved fields
             }
         
         # Save to file
@@ -207,7 +212,35 @@ class StateIO:
     @staticmethod
     def restore_solver(solver, state_dict: Dict[str, Any]) -> None:
         """
-        Restore solver state from loaded state dictionary.
+        Restore solver state from a loaded state dictionary, as one transaction.
+
+        The checkpoint is applied, the step is built and one probe step runs on the restored fields
+        (its result is discarded). If any part fails, the solver gets its earlier state back and
+        the error is raised, so a bad checkpoint cannot leave a half-restored solver.
+        """
+        import copy
+        backup = dict(solver.__dict__)
+        nested = {name: copy.deepcopy(solver.__dict__[name])
+                  for name in ('sim_params', 'flow', 'geom', 'grid')
+                  if hasattr(solver.__dict__.get(name), '__dict__')}
+        try:
+            StateIO._restore_solver_unchecked(solver, state_dict)
+            if state_dict.get('solver_type', 'baseline') == 'baseline':
+                probe = solver._step_jit(solver.u, solver.v, solver.mask, solver.dt)
+                jax.block_until_ready(probe)
+        except Exception:
+            solver.__dict__.clear()
+            solver.__dict__.update(backup)
+            for name, snapshot in nested.items():   # in place: other code can hold these objects
+                original = backup[name]
+                original.__dict__.clear()
+                original.__dict__.update(snapshot.__dict__)
+            raise
+
+    @staticmethod
+    def _restore_solver_unchecked(solver, state_dict: Dict[str, Any]) -> None:
+        """
+        Restore solver state from loaded state dictionary (no rollback; see restore_solver).
         
         This method:
         1. Restores all parameters
@@ -262,10 +295,23 @@ class StateIO:
         solver.geom.center_y = jnp.array(geometry_params['center_y'])
         solver.geom.radius = jnp.array(geometry_params['radius'])
         
+        # Checkpoints from before the MAC solver check: on the MAC grid, cg and jacobi ran multigrid
+        if (simulation_params.get('grid_type') == 'mac'
+                and simulation_params.get('pressure_solver') in ('cg', 'jacobi')):
+            print(f"Note: the checkpoint selects '{simulation_params['pressure_solver']}' on the MAC grid, "
+                  f"which ran multigrid; the restored solver uses multigrid")
+            simulation_params = dict(simulation_params, pressure_solver='multigrid')
+
         # Update simulation parameters
         for key, value in simulation_params.items():
             if hasattr(solver.sim_params, key):
                 setattr(solver.sim_params, key, value)
+        # Checkpoints from before convection_scheme existed used first-order upwind
+        if 'convection_scheme' not in simulation_params:
+            solver.sim_params.convection_scheme = 'upwind1'
+        # Checkpoints from before stage_projection existed used the single projection
+        if 'stage_projection' not in simulation_params:
+            solver.sim_params.stage_projection = False
         
         # Restore fields (convert back to JAX arrays)
         solver.u = jnp.array(sim_state['u'])
@@ -288,7 +334,8 @@ class StateIO:
         
         # Restore BaselineSolver-specific state
         if solver_type == 'baseline':
-            solver.slip_walls = state_dict['slip_walls']
+            # Checkpoints without the field: the default no-slip walls
+            solver.slip_walls = state_dict.get('slip_walls', False)
             solver.nu_hyper_ratio = state_dict['nu_hyper_ratio']
             solver.enable_scalar_update = state_dict['enable_scalar_update']
             solver.compute_airfoil_metrics = state_dict['compute_airfoil_metrics']
@@ -315,20 +362,17 @@ class StateIO:
             )
         
         # Restore history if available
+        # (the iteration comes from sim_state, the snapshot of the fields)
         if 'metadata' in state_dict:
             solver.history = state_dict['metadata']['history']
-            solver.iteration = state_dict['metadata']['iteration']
         
         # CRITICAL: Clear JIT cache to force recompilation with new state
         jax.clear_caches()
         
         # Re-initialize step JIT with new state
-        try:
-            solver._step_jit = solver.get_step_jit()
-            print("Successfully recompiled step function after state load")
-        except Exception as e:
-            print(f"Warning: Failed to recompile step function: {e}")
-            print("The simulation may still work, but performance may be degraded")
+        # A configuration that the step cannot run is an error of the restore
+        solver._step_jit = solver.get_step_jit()
+        print("Successfully recompiled step function after state load")
         
         print(f"Solver state restored successfully (solver type: {solver_type})")
         print("  Pressure reset to zero (will be recomputed on next step)")

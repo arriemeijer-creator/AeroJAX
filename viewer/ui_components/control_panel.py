@@ -78,7 +78,7 @@ class ControlPanel(QWidget):
         self.grid_type_combo = QComboBox()
         self.grid_type_combo.addItem("Collocated", "collocated")
         self.grid_type_combo.addItem("MAC (Staggered)", "mac")
-        self.grid_type_combo.setCurrentIndex(0)  # Default to collocated
+        self.grid_type_combo.setCurrentIndex(1)  # Default to MAC (main.py syncs it with sim_params.grid_type)
         self.grid_type_combo.setMaximumWidth(150)
         grid_type_layout.addWidget(self.grid_type_combo)
         self.apply_grid_type_btn = QPushButton("Apply")
@@ -821,7 +821,8 @@ class ControlPanel(QWidget):
         boundary_layout = QVBoxLayout()
         slip_row = QHBoxLayout()
         self.slip_walls_checkbox = QCheckBox("Slip Walls")
-        self.slip_walls_checkbox.setChecked(True)
+        self.slip_walls_checkbox.setChecked(False)  # default no-slip walls (solver default)
+        self.slip_walls_checkbox.stateChanged.connect(self._on_slip_walls_changed)
         slip_row.addWidget(self.slip_walls_checkbox)
         slip_row.addStretch()
         boundary_layout.addLayout(slip_row)

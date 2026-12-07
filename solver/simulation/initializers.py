@@ -38,8 +38,8 @@ def _initialize_cavity_flow(self):
         # MAC staggered grid: u at (nx+1, ny), v at (nx, ny+1)
         self.u = jnp.zeros((self.grid.nx + 1, self.grid.ny))
         self.v = jnp.zeros((self.grid.nx, self.grid.ny + 1))
-        # Apply lid boundary condition at top (u at y-faces)
-        self.u = self.u.at[:, -1].set(lid_velocity)
+        # Start from rest: the lid velocity enters through the ghost values of the step
+        # (advection_schemes/rk3_mac.py), not through the top u row (half a cell below the lid)
     else:
         # Collocated grid: u and v at (nx, ny)
         self.u = jnp.zeros((self.grid.nx, self.grid.ny))
@@ -64,12 +64,17 @@ def _initialize_taylor_green_flow(self):
     """Initialize Taylor-Green vortex"""
     X, Y = self.grid.X, self.grid.Y
     if self.sim_params.grid_type == 'mac':
-        # For MAC grid, initialize at cell centers then interpolate to faces
-        u_center = self.flow.U_inf * jnp.sin(X) * jnp.cos(Y)
-        v_center = -self.flow.U_inf * jnp.cos(X) * jnp.sin(Y)
-        from solver.operators_mac import interpolate_to_x_face, interpolate_to_y_face
-        self.u = interpolate_to_x_face(u_center)
-        self.v = interpolate_to_y_face(v_center)
+        # Periodic MAC grid: nx x ny cells of size dx = lx/nx, dy = ly/ny. u lives on the x-faces
+        # x = i*dx (i = 0..nx, face nx is face 0 again) at y = (j+1/2)*dy; v on the y-faces.
+        # The face velocities are differences of the stream function psi = sin(x) sin(y) at the cell
+        # corners, thus the discrete divergence is zero also when dx != dy. The factor 1/sqrt(sx*sy)
+        # (sx = sin(dx/2)/(dx/2)) makes the values equal to the exact face values when dx == dy.
+        nx, ny, dx, dy = self.grid.nx, self.grid.ny, self.grid.dx, self.grid.dy
+        x_f, y_f = jnp.arange(nx + 1) * dx, jnp.arange(ny + 1) * dy
+        sx, sy = jnp.sin(dx / 2) / (dx / 2), jnp.sin(dy / 2) / (dy / 2)
+        psi = self.flow.U_inf * jnp.sin(x_f)[:, None] * jnp.sin(y_f)[None, :] / jnp.sqrt(sx * sy)
+        self.u = (psi[:, 1:] - psi[:, :-1]) / dy        # (nx+1, ny):  dpsi/dy
+        self.v = -(psi[1:, :] - psi[:-1, :]) / dx       # (nx, ny+1): -dpsi/dx
     else:
         # Collocated grid
         self.u = self.flow.U_inf * jnp.sin(X) * jnp.cos(Y)

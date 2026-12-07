@@ -86,13 +86,11 @@ def vorticity_staggered(u: jnp.ndarray, v: jnp.ndarray, dx: float, dy: float) ->
     Compute vorticity on staggered grid.
     Returns vorticity at cell centers (nx, ny).
     """
-    # Interpolate u to cell centers for dv/dx
+    # Cell-centre velocities, then the curl dv/dx - du/dy with central differences
     u_center = 0.5 * (u[1:, :] + u[:-1, :])
-    dv_dx = (jnp.roll(u_center, -1, axis=0) - jnp.roll(u_center, 1, axis=0)) / (2.0 * dx)
-    
-    # Interpolate v to cell centers for du/dy
     v_center = 0.5 * (v[:, 1:] + v[:, :-1])
-    du_dy = (jnp.roll(v_center, -1, axis=1) - jnp.roll(v_center, 1, axis=1)) / (2.0 * dy)
+    dv_dx = (jnp.roll(v_center, -1, axis=0) - jnp.roll(v_center, 1, axis=0)) / (2.0 * dx)
+    du_dy = (jnp.roll(u_center, -1, axis=1) - jnp.roll(u_center, 1, axis=1)) / (2.0 * dy)
     
     return dv_dx - du_dy
 
@@ -104,13 +102,13 @@ def vorticity_nonperiodic_staggered(u: jnp.ndarray, v: jnp.ndarray, dx: float, d
     """
     # Interpolate u to cell centers
     u_center = 0.5 * (u[1:, :] + u[:-1, :])
-    u_padded = jnp.pad(u_center, ((1, 1), (0, 0)), mode='edge')
-    dv_dx = (u_padded[2:, :] - u_padded[:-2, :]) / (2.0 * dx)
-    
-    # Interpolate v to cell centers
     v_center = 0.5 * (v[:, 1:] + v[:, :-1])
-    v_padded = jnp.pad(v_center, ((0, 0), (1, 1)), mode='edge')
-    du_dy = (v_padded[:, 2:] - v_padded[:, :-2]) / (2.0 * dy)
+    # Curl dv/dx - du/dy. Linear extrapolation to the ghost cells (odd reflection, 2 f_0 - f_1)
+    # gives the full one-sided difference (f_1 - f_0)/h at the boundary cells.
+    v_padded = jnp.pad(v_center, ((1, 1), (0, 0)), mode='reflect', reflect_type='odd')
+    dv_dx = (v_padded[2:, :] - v_padded[:-2, :]) / (2.0 * dx)
+    u_padded = jnp.pad(u_center, ((0, 0), (1, 1)), mode='reflect', reflect_type='odd')
+    du_dy = (u_padded[:, 2:] - u_padded[:, :-2]) / (2.0 * dy)
     
     return dv_dx - du_dy
 
@@ -125,6 +123,24 @@ def interpolate_to_cell_center(u: jnp.ndarray, v: jnp.ndarray) -> Tuple[jnp.ndar
     u_center = 0.5 * (u[1:, :] + u[:-1, :])
     v_center = 0.5 * (v[:, 1:] + v[:, :-1])
     return u_center, v_center
+
+
+@jax.jit
+def grad_x_periodic_staggered(f: jnp.ndarray, dx: float) -> jnp.ndarray:
+    """
+    Periodic gradient in x on the staggered grid: (nx, ny) cells -> (nx+1, ny) x-faces.
+    Face i is between cells i-1 and i; face nx is the same physical face as face 0.
+    """
+    return jnp.concatenate([f - jnp.roll(f, 1, axis=0), f[:1, :] - f[-1:, :]], axis=0) / dx
+
+
+@jax.jit
+def grad_y_periodic_staggered(f: jnp.ndarray, dy: float) -> jnp.ndarray:
+    """
+    Periodic gradient in y on the staggered grid: (nx, ny) cells -> (nx, ny+1) y-faces.
+    Face j is between cells j-1 and j; face ny is the same physical face as face 0.
+    """
+    return jnp.concatenate([f - jnp.roll(f, 1, axis=1), f[:, :1] - f[:, -1:]], axis=1) / dy
 
 
 @jax.jit

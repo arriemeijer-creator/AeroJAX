@@ -135,8 +135,6 @@ class ParameterHandlers:
             if not self.solver.flow.constraints.lock_Re:
                 self.control_panel.re_input.setValue(int(self.solver.flow.Re))
 
-            self.solver._step_jit = self.solver.get_step_jit()
-
             # Restore LES settings that were preserved
             self.solver.sim_params.use_les = current_use_les
             self.solver.sim_params.les_model = current_les_model
@@ -147,6 +145,10 @@ class ParameterHandlers:
             self.solver.flow.nu = new_nu
             self.solver.flow.Re = new_Re
             self.solver.flow.L_char = L
+
+            # Select the compiled step after the flow update: the step uses nu, U and the
+            # Re-dependent convection scheme as trace-time constants
+            self.solver._step_jit = self.solver.get_step_jit()
 
             # Suggest grid refinement for high Re
             if new_Re > 15000 and self.solver.grid.nx < 1024:
@@ -260,6 +262,13 @@ class ParameterHandlers:
             return
         
         logger.info(f"Changing grid type from {current_grid_type} to {new_grid_type}")
+
+        # The MAC grid has only the fft and multigrid solvers (and nn)
+        from solver.pure_functions.ns_step import MAC_PRESSURE_SOLVERS
+        if new_grid_type == 'mac' and self.solver.sim_params.pressure_solver not in MAC_PRESSURE_SOLVERS:
+            logger.info(f"The MAC grid has no '{self.solver.sim_params.pressure_solver}' pressure solver: using fft")
+            self.solver.sim_params.pressure_solver = 'fft'
+            self.control_panel.pressure_solver_combo.setCurrentText('fft')
         
         self.refresh_timer.stop()
         self.sim_controller.stop_simulation()
@@ -740,7 +749,7 @@ class ParameterHandlers:
             # Recompile solver (handle different solver types)
             if hasattr(self.solver, '_step'):
                 # Baseline solver
-                self.solver._step_jit = jax.jit(self.solver._step)
+                self.solver._step_jit = self.solver.get_step_jit()
             elif hasattr(self.solver, 'get_step_jit'):
                 # LBM solver
                 self.solver._step_jit = self.solver.get_step_jit()
@@ -1032,6 +1041,17 @@ class ParameterHandlers:
         # Store new settings before reset
         pressure_solver = self.control_panel.pressure_solver_combo.currentText()
 
+        # The MAC grid has only the fft and multigrid solvers (and nn): keep the current solver
+        from solver.pure_functions.ns_step import MAC_PRESSURE_SOLVERS
+        if self.solver.sim_params.grid_type == 'mac' and pressure_solver not in MAC_PRESSURE_SOLVERS:
+            from PyQt6.QtWidgets import QMessageBox
+            current = self.solver.sim_params.pressure_solver
+            QMessageBox.warning(self, "Pressure solver",
+                                f"The MAC grid has no '{pressure_solver}' pressure solver. "
+                                f"Select fft or multigrid, or change to the collocated grid.")
+            self.control_panel.pressure_solver_combo.setCurrentText(current)
+            return
+
         # Check if CG is available when selected - NO FALLBACK
         if pressure_solver == 'cg':
             from solver.solver import CG_PRESSURE_AVAILABLE
@@ -1258,6 +1278,9 @@ class ParameterHandlers:
                     sim_params=current_sim_params,
                     dt=current_dt
                 )
+                # Keep the selected wall type (the GUI checkbox; the old solver can be an LBM solver)
+                new_solver.slip_walls = self._selected_slip_walls()
+                new_solver._step_jit = new_solver.get_step_jit()
                 print("Created Navier-Stokes solver")
             
             # Update solver reference

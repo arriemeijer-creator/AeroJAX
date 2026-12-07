@@ -24,7 +24,8 @@ class SimState:
     c: jnp.ndarray  # Scalar dye field (always cell-centered)
     dt: float
     iteration: int
-    grid_type: str = 'collocated'  # 'collocated' or 'mac'
+    # 'collocated' or 'mac'. Static PyTree metadata (not a JAX array leaf), so jit, scan and grad accept the state.
+    grid_type: str = field(default='collocated', metadata=dict(static=True))
     # PID controller internal state
     integral: float = 0.0
     prev_error: float = 0.0
@@ -261,12 +262,14 @@ class SimulationParams:
     eps: float = 0.02  # Deprecated: will be computed as eps = eps_multiplier * grid.dx
     solver_type: str = 'navier_stokes'  # 'navier_stokes' or 'lattice_boltzmann'
     advection_scheme: str = 'rk3'  # 'rk3', 'spectral', 'weno5', 'tvd'
-    limiter: str = 'minmod'  # for TVD
+    limiter: str = 'van_leer'  # 'van_leer' or 'minmod', for convection_scheme='tvd'
     weno_epsilon: float = 1e-6  # for WENO
     max_cfl: float = 0.15  # maximum CFL number (reduced from 0.3 for stability at high Re)
     adaptive_dt: bool = False  # CFL-based adaptive timestep (physics-based, no PID feedback loop)
     fixed_dt: float = 1e-4  # User-specified fixed timestep (reduced to 1e-4 for divergence reduction)
-    pressure_solver: str = 'multigrid'  # 'cg', 'fft', 'multigrid', 'sor_masked', 'cg_masked' (CG not implemented)
+    # Default 'fft': exact direct solve of the discrete pressure equation, and the fastest option.
+    # With 5 V-cycles, 'multigrid' does not converge and damps the cylinder lift amplitude by ~50%.
+    pressure_solver: str = 'fft'  # 'cg', 'fft', 'multigrid', 'sor_masked', 'cg_masked' (CG not implemented)
     sor_omega: float = 1.5  # SOR relaxation parameter
     pressure_max_iter: int = 50  # max iterations for iterative solvers (reduced for CG performance)
     pressure_tolerance: float = 1e-10  # tolerance for early stopping (tightened for high Re stability)
@@ -275,7 +278,9 @@ class SimulationParams:
     flow_type: str = 'von_karman'  # 'von_karman', 'lid_driven_cavity', 'taylor_green'
     dt_min: float = 5e-4  # Minimum timestep (increased to prevent solver instability at small dt)
     dt_max: float = 0.01   # Maximum timestep
-    grid_type: str = 'collocated'  # 'collocated' or 'mac' (staggered grid)
+    # Default 'mac': div(grad p) is the compact Laplacian, so the projection is consistent. The collocated
+    # projection over-predicts the cylinder lift amplitude by ~20% (Re=100 validation).
+    grid_type: str = 'mac'  # 'collocated' or 'mac' (staggered grid)
 
     # NACA airfoil parameters
     obstacle_type: str = 'naca_airfoil'  # 'cylinder', 'naca_airfoil', 'cow', or 'three_cylinder_array'
@@ -304,6 +309,20 @@ class SimulationParams:
     
     # Brinkman penalization for soft IBM (reduces upstream reflections)
     brinkman_eta: float = 1e-4  # Penalization parameter (smaller = stiffer) - appropriate for solid obstacles with implicit treatment
+
+    # Discretization of the normal advection terms u du/dx, v dv/dy (advection_schemes/convection.py):
+    # 'upwind1', 'upwind2', 'central', 'tvd' (uses `limiter`: 'van_leer' or 'minmod'), or
+    # 'auto' (central for Re <= 1000, else upwind1). Cylinder at Re=100, 20 cells per D: with MAC + fft,
+    # 'tvd' (van Leer) is within 3% of OpenLB/FluidX3D for Cd, Cl amplitude and St; collocated + fft and
+    # collocated + multigrid stay 22% and 53% off in Cl amplitude for every scheme (projection and
+    # pressure-solve errors). 'tvd' was stable up to Re=1e5; 'central' diverged at Re >= 1e4.
+    convection_scheme: str = 'tvd'
+    # Project the velocity after every RK stage (3 pressure solves per RK3 step) instead of once
+    # after the last stage. The single projection is only first order in time.
+    # Stage projection is third order in time on the MAC grid (Taylor-Green) and costs about 1.5x
+    # per step. Cylinder Re=100, MAC + fft + tvd, no-slip walls: Cd within 0.7% of FluidX3D and
+    # independent of dt. The collocated grid stays first order (its projection is not exact).
+    stage_projection: bool = False
 
 
 def get_re_parameters(Re: float, grid_nx: int = 512) -> dict:

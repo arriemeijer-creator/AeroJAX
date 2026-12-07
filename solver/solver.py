@@ -31,44 +31,46 @@ except ImportError:
 __all__ = ['BaselineSolver', 'differentiable_rollout', 'design_loss', 'step_pure', 'update_dt_pure', 'CG_PRESSURE_AVAILABLE', 'FFT_PRESSURE_AVAILABLE']
 
 
+def _resolve_step_kwargs(params: dict, initial_state: SimState) -> dict:
+    """The step_pure arguments of a rollout: params['step_kwargs'], then the step_pure arguments in
+    params, then the defaults of the earlier API. differentiable_rollout and design_loss use it, so
+    they always see the same values."""
+    import inspect
+    accepted = set(inspect.signature(step_pure.__wrapped__ if hasattr(step_pure, '__wrapped__') else step_pure).parameters)
+    kwargs = dict(params.get('step_kwargs', {}))
+    kwargs.update({k: val for k, val in params.items() if k in accepted and k not in ('state', 'mask')})
+    kwargs.setdefault('sdf', None)
+    kwargs.setdefault('grid_type', initial_state.grid_type)
+    # Defaults of the earlier API (prefer params['step_kwargs'] = solver_step_kwargs(solver))
+    for name, default in (('dx', 0.01), ('dy', 0.01), ('nu', 0.003), ('U_inf', 2.0)):
+        kwargs.setdefault(name, default)
+    # (step_pure warns for multigrid on an anisotropic grid)
+    return kwargs
+
+
 def differentiable_rollout(initial_state: SimState, mask: jnp.ndarray, params: dict, num_steps: int = 200):
     """
     Differentiable rollout using step_pure for inverse design optimization.
-    
+
     Args:
-        initial_state: Starting simulation state
+        initial_state: Starting simulation state (its grid_type must match the step's grid_type)
         mask: Domain mask (1=fluid, 0=solid)
-        params: Dictionary of parameters (could contain design variables)
+        params: Dictionary of step_pure keyword arguments (design variables such as nu or U_inf may
+            be traced). params['step_kwargs'] = solver_step_kwargs(solver) gives the exact
+            configuration of a BaselineSolver; the other keys override it. Keys that are not
+            step_pure arguments (e.g. 'chord') are ignored.
         num_steps: Number of timesteps to simulate
-        
+
     Returns:
         final_state: Final simulation state
-        history: Array of intermediate states for gradient computation
+        history: (u, v) of every step
     """
-    # Extract parameters from dict with defaults
-    dx = params.get('dx', 0.01)
-    dy = params.get('dy', 0.01)
-    nu = params.get('nu', 0.003)
-    U_inf = params.get('U_inf', 2.0)
-    use_les = params.get('use_les', False)
-    smagorinsky_constant = params.get('smagorinsky_constant', 0.1)
-    weno_epsilon = params.get('weno_epsilon', 1e-6)
-    eps = params.get('eps', 0.01)
-    adaptive_dt = params.get('adaptive_dt', False)
-    
-    def step(carry, _):
-        state = carry
-        # Call the pure step function with parameters
-        nn_model = params.get('nn_pressure_model', None)
-        sdf = params.get('sdf', None)  # Get SDF from params if available
-        new_state = step_pure(
-            state, mask, sdf=sdf, dx=dx, dy=dy, nu=nu, U_inf=U_inf,
-            use_les=use_les, smagorinsky_constant=smagorinsky_constant,
-            weno_epsilon=weno_epsilon, eps=eps, adaptive_dt=adaptive_dt,
-            nn_pressure_model=nn_model
-        )
+    kwargs = _resolve_step_kwargs(params, initial_state)
+
+    def step(state, _):
+        new_state = step_pure(state, mask, **kwargs)
         return new_state, (new_state.u, new_state.v)
-    
+
     # Run differentiable scan
     final_state, history = jax.lax.scan(step, initial_state, None, length=num_steps)
     return final_state, history
@@ -90,21 +92,21 @@ def design_loss(params: dict, initial_state: SimState, mask: jnp.ndarray, target
     # Run differentiable rollout
     final_state, _ = differentiable_rollout(initial_state, mask, params, num_steps=200)
     
-    # Compute lift coefficient from final state
-    # Use existing force computation if available
-    try:
-        from .metrics import compute_forces_circulation
-        chord = params.get('chord', 3.0)
-        cl, cd = compute_forces_circulation(
-            final_state.u, final_state.v, mask, 
-            params.get('dx', 0.01), params.get('dy', 0.01),
-            U_inf, chord
-        )
-    except ImportError:
-        # Fallback: simple momentum-based lift estimate
-        u_avg = jnp.mean(final_state.u[mask == 1])
-        cl = u_avg / U_inf  # Normalized lift estimate
-    
+    # Lift coefficient from the circulation of the final state (Kutta-Joukowski), with the
+    # vorticity operator of the state's grid and the resolved step parameters
+    from .metrics import compute_CL_circulation
+    resolved = _resolve_step_kwargs(params, initial_state)
+    dx, dy = resolved['dx'], resolved['dy']
+    flow_type = resolved.get('flow_type', 'von_karman')
+    if final_state.grid_type == 'mac':
+        from .operators_mac import vorticity_staggered, vorticity_nonperiodic_staggered
+        vort_fn = vorticity_staggered if flow_type == 'taylor_green' else vorticity_nonperiodic_staggered
+    else:
+        from .operators import vorticity, vorticity_nonperiodic
+        vort_fn = vorticity if flow_type == 'taylor_green' else vorticity_nonperiodic
+    vort = vort_fn(final_state.u, final_state.v, dx, dy)
+    cl = compute_CL_circulation(vort, mask, dx, dy, resolved['U_inf'], params.get('chord', 1.0))
+
     # Compute loss
     loss = (cl - target_cl)**2
     return loss

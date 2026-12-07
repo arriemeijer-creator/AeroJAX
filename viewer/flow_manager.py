@@ -365,7 +365,8 @@ class FlowManager:
             
             # Verify the arrays have correct dimensions
             if hasattr(self.solver, 'u') and hasattr(self.solver, 'v'):
-                if self.solver.u.shape != (actual_nx, actual_ny):
+                mac = getattr(self.solver.sim_params, 'grid_type', 'collocated') == 'mac'
+                if self.solver.u.shape != ((actual_nx + 1, actual_ny) if mac else (actual_nx, actual_ny)):
                     print(f"ERROR: Arrays still have wrong shape after reinitialization!")
             
             # Update NACA chord range based on domain size
@@ -581,6 +582,13 @@ class FlowManager:
             delattr(self.solver, '_step_jit')
         # Recreate _step_jit to ensure it exists for next step
         self.solver._step_jit = self.solver.get_step_jit()
+
+    def _selected_slip_walls(self) -> bool:
+        """The wall type selected in the GUI (Slip Walls checkbox); the solver default otherwise."""
+        cb = getattr(getattr(self, 'control_panel', None), 'slip_walls_checkbox', None)
+        if cb is not None:
+            return bool(cb.isChecked())
+        return bool(getattr(self.solver, 'slip_walls', False))
 
     def apply_wall_boundary_condition(self, is_slip: bool) -> None:
         """Apply wall boundary condition change (slip vs no-slip)."""

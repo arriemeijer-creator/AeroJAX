@@ -52,6 +52,14 @@ Python 3.11+
 >python -m pip install --upgrade "jax[cuda12]" #For CUDA 12
 >python -m pip install --upgrade "jax[cuda13]" #For CUDA 13
 >```
+
+> Optional Intel GPU (Arc) acceleration, experimental JAX plugin (Linux/WSL2, Python 3.12+)
+> ```bash
+>python -m pip install --upgrade "jax[oneapi]"
+>```
+
+> AeroJAX runs on the CPU by default. To select a device, set `JAX_PLATFORMS` before you start AeroJAX:
+> `JAX_PLATFORMS=cuda`, `JAX_PLATFORMS=oneapi` or `JAX_PLATFORMS=cpu`.
 ## The GUI
 
 <div align="center">
@@ -110,7 +118,7 @@ A semi-transparent overlay provides instant access to the most frequent interact
 | Hyper ν | Hyperviscosity (0‑0.05) - improves stability for under‑resolved turbulence. |
 | Fast Mode (RK2) | Switches from RK3 to RK2 - faster but less accurate. |
 | LES | Enable, choose Smagorinsky or dynamic Smagorinsky. Apply live. |
-| Pressure Solver | Multigrid, CG (iteration-dependent; slower for poorly conditioned systems), FFT (for periodic BCs like LDC), Jacobi - requires sim restart. |
+| Pressure Solver | Multigrid, CG (iteration-dependent; slower for poorly conditioned systems), FFT (exact direct DCT/FFT solve of the 5-point pressure equation for all flow types, also with obstacles; for von Kármán flow on the MAC grid the interior cells become divergence-free to round-off, while the boundary updates after the projection still add divergence in the boundary cells), Jacobi - requires sim restart. |
 
 ### Boundary conditions
 
@@ -250,8 +258,8 @@ This aligns with the broader goal:
 
 - Navier‑Stokes (incompressible) finite‑difference solver on collocated or MAC grid.
 - Lattice Boltzmann (D2Q9 / D2Q7) with BGK or MRT collision (low-Mach regime).
-- Advection: RK3, RK2, multiple specialised schemes.
-- Pressure projection: FFT (periodic), Conjugate Gradient, Multigrid (V‑cycle).
+- Advection: RK3, RK2, multiple specialised schemes. Convective terms: TVD (van Leer limiter, default), second-order upwind, central or first-order upwind (`SimulationParams.convection_scheme`).
+- Pressure projection: FFT (direct DCT-II/FFT solve with the discrete eigenvalues; all flow types), Conjugate Gradient, Multigrid (V‑cycle).
 - Turbulence: Smagorinsky & dynamic Smagorinsky LES.
 - Immersed boundaries: Brinkman penalisation with smooth Heaviside mask.
 - Differentiability: Every step is JAX‑native. Use jax.grad to optimise shapes and controls.  This enables gradient-based inverse design and future differentiable control workflows.
