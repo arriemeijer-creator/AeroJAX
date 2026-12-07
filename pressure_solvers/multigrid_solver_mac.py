@@ -180,6 +180,7 @@ def _direct_solve(b, bc, ax, ay):
 
 
 def _smooth(p, b, bc, ax, ay, sweeps):
+    """Red-black Gauss-Seidel."""
     n, m = p.shape
     diag = _diagonal(n, m, bc, ax, ay, p.dtype)
     red = jnp.asarray((_np.add.outer(_np.arange(n), _np.arange(m)) % 2) == 0)
@@ -190,10 +191,6 @@ def _smooth(p, b, bc, ax, ay, sweeps):
             if fixed:
                 p = p.at[-1, :].set(0.0)
     return p
-
-
-def _restrict(r):
-    return 0.25 * (r[0::2, 0::2] + r[1::2, 0::2] + r[0::2, 1::2] + r[1::2, 1::2])
 
 
 def _prolong(e, bc):
@@ -208,11 +205,11 @@ def _prolong(e, bc):
     return jnp.stack([lo, hi], axis=2).reshape(2 * n, 2 * m)
 
 
-@functools.partial(jax.jit, static_argnames=('flow_type', 'v_cycles', 'levels', 'pre_sweeps', 'post_sweeps'))
+@functools.partial(jax.jit, static_argnames=('flow_type', 'v_cycles', 'levels', 'sweeps'))
 def poisson_multigrid_mac(rhs: jnp.ndarray, mask: jnp.ndarray, dx: float, dy: float,
                           levels: int = 8, v_cycles: int = 5, tolerance: float = 1e-6,
                           flow_type: Literal['von_karman', 'lid_driven_cavity', 'taylor_green'] = 'von_karman',
-                          pre_sweeps: int = 2, post_sweeps: int = 2) -> jnp.ndarray:
+                          sweeps: int = 2) -> jnp.ndarray:
     """Geometric multigrid solve of lap(p) = rhs on the cell centres (see the notes above).
 
     Args:
@@ -220,8 +217,11 @@ def poisson_multigrid_mac(rhs: jnp.ndarray, mask: jnp.ndarray, dx: float, dy: fl
         mask: not used. As in the FFT solver, obstacles enter only through the RHS.
         dx, dy: grid spacing (can be traced).
         levels: largest number of levels. The coarsening stops at an odd size or at 32 x 32.
-        v_cycles: largest number of V-cycles.
-        tolerance: the V-cycles stop when |residual| <= tolerance * |rhs| (2-norms).
+        v_cycles: number of V-cycles (fixed: an early stop that depends on the RHS would make the
+            approximate inverse nonlinear, and its derivatives inconsistent).
+        tolerance: not used (kept for the interface of the other solvers). 5 V-cycles reduce the
+            error by about 1e-7 on grids with 0.5 <= dx/dy <= 2 (float64; float32: 1e-5).
+        sweeps: smoothing sweeps before and after the coarse correction.
         flow_type: boundary conditions.
 
     Returns:
@@ -249,17 +249,21 @@ def poisson_multigrid_mac(rhs: jnp.ndarray, mask: jnp.ndarray, dx: float, dy: fl
             r = r.at[-1, :].set(0.0)
         return r
 
+    def prolong(e, l):
+        """Coarse level l+1 -> level l. The fixed outlet row gets no correction."""
+        f = _prolong(e, specs[l + 1][3])
+        return f.at[-1, :].set(0.0) if specs[l][3][1] == _FIXED else f
+
     def v_cycle(p, b_l, l):
         bc = specs[l][3]
         if l == len(specs) - 1:
             return _direct_solve(b_l, bc, *coef[l])
-        p = _smooth(p, b_l, bc, *coef[l], pre_sweeps)
-        e = v_cycle(jnp.zeros((specs[l + 1][0], specs[l + 1][1]), b.dtype),
-                    _restrict(residual(p, b_l, l)), l + 1)
-        e = _prolong(e, specs[l + 1][3])
-        if bc[1] == _FIXED:
-            e = e.at[-1, :].set(0.0)
-        return _smooth(p + e, b_l, bc, *coef[l], post_sweeps)
+        p = _smooth(p, b_l, bc, *coef[l], sweeps)
+        coarse0 = jnp.zeros((specs[l + 1][0], specs[l + 1][1]), b.dtype)
+        r = residual(p, b_l, l)
+        r_coarse = 0.25 * (r[0::2, 0::2] + r[1::2, 0::2] + r[0::2, 1::2] + r[1::2, 1::2])
+        e = prolong(v_cycle(coarse0, r_coarse, l + 1), l)
+        return _smooth(p + e, b_l, bc, *coef[l], sweeps)
 
     bc0 = specs[0][3]
 
@@ -272,24 +276,21 @@ def poisson_multigrid_mac(rhs: jnp.ndarray, mask: jnp.ndarray, dx: float, dy: fl
         return r.at[-1, :].set(p[-1, :])
 
     def mg_solve(_matvec, rhs_):
-        """V-cycles until |r| <= tolerance |rhs| or v_cycles. Also used for the transposed solve."""
+        """A fixed number of V-cycles from p = 0: a linear map M of rhs_ (not symmetric)."""
         if singular:
             rhs_ = rhs_ - jnp.mean(rhs_)
-        tol = tolerance * jnp.sqrt(jnp.sum(rhs_ * rhs_))
-
-        def cycle(carry, _):
-            p, done = carry
-            p = jax.lax.cond(done, lambda q: q, lambda q: v_cycle(q, rhs_, 0), p)
-            done = jnp.sqrt(jnp.sum(residual(p, rhs_, 0) ** 2)) <= tol
-            return (p, done), None
-
-        (p, _), _ = jax.lax.scan(cycle, (jnp.zeros_like(rhs_), jnp.asarray(False)), None, length=v_cycles)
+        p, _ = jax.lax.scan(lambda q, _: (v_cycle(q, rhs_, 0), None), jnp.zeros_like(rhs_), None,
+                            length=v_cycles)
         if singular:
             return p - jnp.mean(p)
         return p.at[-1, :].set(rhs_[-1, :])   # identity row (rhs_[-1] = 0 in the forward solve)
 
-    # Implicit differentiation: reverse mode solves the transposed (= same) problem with the
-    # multigrid solve, instead of differentiating through the truncated iteration. Thus the
-    # derivative has the accuracy of a converged solve, also at rhs = 0 where the early stop
-    # would leave only one V-cycle. The derivative with respect to dx and dy comes from matvec.
-    return jax.lax.custom_linear_solve(matvec, b, mg_solve, symmetric=True)
+    def mg_solve_t(_matvec, ct):
+        """The exact transpose M^T of mg_solve (jax.linear_transpose of the linear map)."""
+        return jax.linear_transpose(lambda r: mg_solve(_matvec, r), ct)(ct)[0]
+
+    # Implicit differentiation: forward mode applies M to the tangent, reverse mode applies M^T to
+    # the cotangent. M approximates A^-1 (A symmetric) and M^T is its exact transpose, so JVP and VJP
+    # are consistent (adjoint identity), also when the V-cycles have not converged. The derivative
+    # with respect to dx and dy comes from matvec (implicit function theorem).
+    return jax.lax.custom_linear_solve(matvec, b, mg_solve, transpose_solve=mg_solve_t)

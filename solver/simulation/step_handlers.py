@@ -62,28 +62,30 @@ def _step_values(self) -> dict:
                 inlet_ramp=float(ramp))
 
 
-def _step_with(self, u, v, mask, dt, cfg):
+def _step_with(self, u, v, mask, dt, grid_type=None):
+    nn_model, nn_arch = getattr(self, '_nn_pressure', (None, None))   # one snapshot of the pair
+    cfg = _step_config(self, grid_type, nn_architecture=nn_arch)
     return ns_step(u, v, mask, dt, cfg=cfg, **_step_values(self),
-                   sdf=getattr(self, 'sdf', None),
-                   nn_pressure_model=getattr(self, 'nn_pressure_model', None))
+                   sdf=getattr(self, 'sdf', None), nn_pressure_model=nn_model)
 
 
 def _step_collocated(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Single time step using projection method for collocated grid"""
-    return _step_with(self, u, v, mask, dt, _step_config(self, 'collocated'))
+    return _step_with(self, u, v, mask, dt, 'collocated')
 
 
 def _step_mac(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Single time step using projection method for MAC staggered grid"""
-    return _step_with(self, u, v, mask, dt, _step_config(self, 'mac'))
+    return _step_with(self, u, v, mask, dt, 'mac')
 
 
 def _step(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Single time step using projection method (grid type from sim_params)"""
-    return _step_with(self, u, v, mask, dt, _step_config(self))
+    return _step_with(self, u, v, mask, dt)
 
 
 _CACHE_LIMIT = 32          # compiled steps kept per solver (oldest removed first)
+_VALUE_SETS = '__value_sets__'   # cache entry: {configuration: value sets with constant-folded steps}
 _CONSTANT_VARIANTS = 4     # value sets per configuration with constant folding; then runtime values
 
 
@@ -97,14 +99,19 @@ def _compiled_step(self, cfg, values, nn_model):
     When the values of one configuration change often (more than _CONSTANT_VARIANTS value sets, e.g.
     an inlet controller), that configuration uses one compiled step with all values at runtime.
     """
+    cache = self._jit_cache          # one reference: the GUI can replace or clear the attribute
     base = (cfg, self.grid.nx, self.grid.ny, id(nn_model))
-    seen = self.__dict__.setdefault('_step_value_sets', {}).setdefault(base, set())
+    # The value sets that have constant-folded steps live in the cache, so a cache clear resets them
+    value_sets = cache.setdefault(_VALUE_SETS, {})
+    if len(value_sets) > _CACHE_LIMIT:
+        value_sets.clear()
+    seen = value_sets.setdefault(base, set())
     ramp_done = values['inlet_ramp'] == 1.0
     consts = {k: x for k, x in values.items() if k != 'inlet_ramp' or ramp_done}
     const_key = tuple(sorted(consts.items()))
     runtime = const_key not in seen and len(seen) >= _CONSTANT_VARIANTS
     key = base + (('runtime',) if runtime else (const_key,))
-    compiled = self._jit_cache.get(key)
+    compiled = cache.get(key)
     if compiled is None:
         check_step_config(cfg)
         aspect = float(self.grid.dx) / float(self.grid.dy)
@@ -135,10 +142,19 @@ def _compiled_step(self, cfg, values, nn_model):
 
                 def compiled(u, v, mask, dt, sdf, vals):
                     return jitted_ramp(u, v, mask, dt, sdf, vals['inlet_ramp'])
-        while len(self._jit_cache) >= _CACHE_LIMIT:
-            self._jit_cache.pop(next(iter(self._jit_cache)))
-        self._jit_cache[key] = compiled
+        _evict_oldest(cache)
+        cache[key] = compiled
     return compiled
+
+
+def _evict_oldest(cache):
+    """Remove the oldest compiled steps above the limit. Safe when another thread clears the cache."""
+    try:
+        while len(cache) > _CACHE_LIMIT:
+            oldest = next(k for k in cache if k is not _VALUE_SETS)
+            cache.pop(oldest, None)
+    except (StopIteration, RuntimeError):   # cache emptied or changed by another thread
+        pass
 
 
 def get_step_jit(self):

@@ -5,6 +5,10 @@ The numerical step is ns_step (solver/pure_functions/ns_step.py), the same funct
 BaselineSolver uses, so a rollout of step_pure reproduces the live solver.
 """
 
+import functools
+import inspect
+import warnings
+
 import jax
 import jax.numpy as jnp
 from typing import Optional
@@ -20,7 +24,7 @@ from advection_schemes.convection import resolve_scheme
                           'v_cycles', 'fast_mode', 'grid_type', 'verbose', 'convection_scheme', 'stage_projection',
                           'slip_walls', 'nu_hyper_ratio', 'pressure_max_iter', 'pressure_tolerance', 'nn_architecture',
                           'nn_pressure_model', 'adaptive_dt'])
-def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx: float, dy: float,
+def _step_pure_jit(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx: float, dy: float,
               nu: float, U_inf: float, use_les: bool = False,
               smagorinsky_constant: float = 0.1, weno_epsilon: float = 1e-6,
               eps: float = 0.01, adaptive_dt: bool = False,
@@ -126,11 +130,29 @@ def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx
     )
 
 
+@functools.wraps(_step_pure_jit)
+def step_pure(*args, **kwargs) -> SimState:
+    """step_pure (see _step_pure_jit for the arguments). Before the compiled step, this wrapper warns
+    when multigrid is selected on an anisotropic grid with concrete dx and dy (with traced spacing
+    there is no check): multigrid then converges slowly and the projection can leave divergence."""
+    bound = inspect.signature(_step_pure_jit).bind_partial(*args, **kwargs).arguments
+    if bound.get('pressure_solver', 'fft') == 'multigrid':
+        dx, dy = bound.get('dx'), bound.get('dy')
+        if not isinstance(dx, jax.core.Tracer) and not isinstance(dy, jax.core.Tracer) and dx and dy:
+            aspect = float(dx) / float(dy)
+            if not 0.5 <= aspect <= 2.0:
+                warnings.warn(f"multigrid converges slowly on anisotropic grids (dx/dy = {aspect:.2f}); the "
+                              f"projection can leave divergence. The fft solver is exact for any dx/dy",
+                              RuntimeWarning, stacklevel=2)
+    return _step_pure_jit(*args, **kwargs)
+
+
 def solver_step_kwargs(solver) -> dict:
     """Keyword arguments for step_pure that reproduce BaselineSolver.get_step_jit() exactly
     (everything except state and mask)."""
     from ..simulation.step_handlers import _step_config, _step_values
-    cfg = _step_config(solver)
+    nn_model, nn_arch = getattr(solver, '_nn_pressure', (None, None))   # one snapshot of the pair
+    cfg = _step_config(solver, nn_architecture=nn_arch)
     values = _step_values(solver)
     if values['inlet_ramp'] != 1.0:
         raise ValueError("step_pure has no inlet startup ramp; run the solver past startup_ramp_steps first")
@@ -143,4 +165,4 @@ def solver_step_kwargs(solver) -> dict:
                 stage_projection=cfg.stage_projection, slip_walls=cfg.slip_walls,
                 nu_hyper_ratio=cfg.nu_hyper_ratio, pressure_max_iter=cfg.pressure_max_iter,
                 pressure_tolerance=cfg.pressure_tolerance, nn_architecture=cfg.nn_architecture,
-                nn_pressure_model=getattr(solver, 'nn_pressure_model', None))
+                nn_pressure_model=nn_model)

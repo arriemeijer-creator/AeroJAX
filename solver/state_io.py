@@ -13,6 +13,7 @@ import pickle
 import json
 from pathlib import Path
 from typing import Optional, Dict, Any
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -211,7 +212,35 @@ class StateIO:
     @staticmethod
     def restore_solver(solver, state_dict: Dict[str, Any]) -> None:
         """
-        Restore solver state from loaded state dictionary.
+        Restore solver state from a loaded state dictionary, as one transaction.
+
+        The checkpoint is applied, the step is built and one probe step runs on the restored fields
+        (its result is discarded). If any part fails, the solver gets its earlier state back and
+        the error is raised, so a bad checkpoint cannot leave a half-restored solver.
+        """
+        import copy
+        backup = dict(solver.__dict__)
+        nested = {name: copy.deepcopy(solver.__dict__[name])
+                  for name in ('sim_params', 'flow', 'geom', 'grid')
+                  if hasattr(solver.__dict__.get(name), '__dict__')}
+        try:
+            StateIO._restore_solver_unchecked(solver, state_dict)
+            if state_dict.get('solver_type', 'baseline') == 'baseline':
+                probe = solver._step_jit(solver.u, solver.v, solver.mask, solver.dt)
+                jax.block_until_ready(probe)
+        except Exception:
+            solver.__dict__.clear()
+            solver.__dict__.update(backup)
+            for name, snapshot in nested.items():   # in place: other code can hold these objects
+                original = backup[name]
+                original.__dict__.clear()
+                original.__dict__.update(snapshot.__dict__)
+            raise
+
+    @staticmethod
+    def _restore_solver_unchecked(solver, state_dict: Dict[str, Any]) -> None:
+        """
+        Restore solver state from loaded state dictionary (no rollback; see restore_solver).
         
         This method:
         1. Restores all parameters

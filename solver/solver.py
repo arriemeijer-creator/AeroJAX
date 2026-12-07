@@ -44,16 +44,7 @@ def _resolve_step_kwargs(params: dict, initial_state: SimState) -> dict:
     # Defaults of the earlier API (prefer params['step_kwargs'] = solver_step_kwargs(solver))
     for name, default in (('dx', 0.01), ('dy', 0.01), ('nu', 0.003), ('U_inf', 2.0)):
         kwargs.setdefault(name, default)
-    if kwargs.get('pressure_solver', 'fft') == 'multigrid':
-        try:
-            aspect = float(kwargs['dx']) / float(kwargs['dy'])
-        except (TypeError, jax.errors.ConcretizationTypeError):
-            aspect = 1.0   # traced spacing: no check
-        if not 0.5 <= aspect <= 2.0:
-            import warnings
-            warnings.warn(f"multigrid converges slowly on anisotropic grids (dx/dy = {aspect:.2f}); the "
-                          f"projection can leave divergence. The fft solver is exact for any dx/dy",
-                          RuntimeWarning, stacklevel=3)
+    # (step_pure warns for multigrid on an anisotropic grid)
     return kwargs
 
 
