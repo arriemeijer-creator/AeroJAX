@@ -261,18 +261,35 @@ def poisson_multigrid_mac(rhs: jnp.ndarray, mask: jnp.ndarray, dx: float, dy: fl
             e = e.at[-1, :].set(0.0)
         return _smooth(p + e, b_l, bc, *coef[l], post_sweeps)
 
-    b_norm = jnp.sqrt(jnp.sum(b * b))
-    tol = tolerance * b_norm
+    bc0 = specs[0][3]
 
-    def cycle(carry, _):
-        p, done = carry
-        p = jax.lax.cond(done, lambda q: q, lambda q: v_cycle(q, b, 0), p)
-        done = jnp.sqrt(jnp.sum(residual(p, b, 0) ** 2)) <= tol
-        return (p, done), None
+    def matvec(p):
+        """The operator of the problem, symmetric: the 5-point Laplacian, and for von_karman an
+        identity row for the outlet row p[-1] (the other rows see the outlet value as 0)."""
+        if singular:
+            return _laplacian(p, bc0, ax0, ay0)
+        r = _laplacian(p.at[-1, :].set(0.0), bc0, ax0, ay0)
+        return r.at[-1, :].set(p[-1, :])
 
-    # The first V-cycle always runs: it is linear in b, so reverse-mode autodiff sees the pressure
-    # response also at b = 0 (a divergence-free state), where the early stop would give no derivative.
-    (p, _), _ = jax.lax.scan(cycle, (jnp.zeros_like(b), jnp.asarray(False)), None, length=v_cycles)
-    if singular:
-        p = p - jnp.mean(p)
-    return p
+    def mg_solve(_matvec, rhs_):
+        """V-cycles until |r| <= tolerance |rhs| or v_cycles. Also used for the transposed solve."""
+        if singular:
+            rhs_ = rhs_ - jnp.mean(rhs_)
+        tol = tolerance * jnp.sqrt(jnp.sum(rhs_ * rhs_))
+
+        def cycle(carry, _):
+            p, done = carry
+            p = jax.lax.cond(done, lambda q: q, lambda q: v_cycle(q, rhs_, 0), p)
+            done = jnp.sqrt(jnp.sum(residual(p, rhs_, 0) ** 2)) <= tol
+            return (p, done), None
+
+        (p, _), _ = jax.lax.scan(cycle, (jnp.zeros_like(rhs_), jnp.asarray(False)), None, length=v_cycles)
+        if singular:
+            return p - jnp.mean(p)
+        return p.at[-1, :].set(rhs_[-1, :])   # identity row (rhs_[-1] = 0 in the forward solve)
+
+    # Implicit differentiation: reverse mode solves the transposed (= same) problem with the
+    # multigrid solve, instead of differentiating through the truncated iteration. Thus the
+    # derivative has the accuracy of a converged solve, also at rhs = 0 where the early stop
+    # would leave only one V-cycle. The derivative with respect to dx and dy comes from matvec.
+    return jax.lax.custom_linear_solve(matvec, b, mg_solve, symmetric=True)

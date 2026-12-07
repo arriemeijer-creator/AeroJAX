@@ -1746,8 +1746,7 @@ class BaselineViewerRefactored(QMainWindow, ParameterHandlers, DisplayManager, F
             self.control_panel.neural_operator_training.arch_combo.setCurrentText(architecture)
             
             # Store model and architecture in solver
-            self.solver.nn_pressure_model = model
-            self.solver.nn_pressure_architecture = architecture
+            self.solver.set_nn_pressure(model, architecture)
             self.solver.sim_params.pressure_solver = 'nn'
             
             # Update pressure solver dropdown

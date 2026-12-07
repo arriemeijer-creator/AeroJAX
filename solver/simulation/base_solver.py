@@ -163,6 +163,30 @@ class BaselineSolver:
             prev_error=ctrl.prev_error if ctrl else 0.0
         )
 
+    # NN pressure model and its architecture: one tuple, so that a step never sees a new model with
+    # the old architecture (the GUI thread can change them while the simulation thread steps)
+    _nn_pressure = (None, None)
+
+    def set_nn_pressure(self, model, architecture) -> None:
+        """Set the NN pressure model and its architecture in one assignment."""
+        self._nn_pressure = (model, architecture)
+
+    @property
+    def nn_pressure_model(self):
+        return self._nn_pressure[0]
+
+    @nn_pressure_model.setter
+    def nn_pressure_model(self, model) -> None:
+        self._nn_pressure = (model, self._nn_pressure[1])
+
+    @property
+    def nn_pressure_architecture(self):
+        return self._nn_pressure[1]
+
+    @nn_pressure_architecture.setter
+    def nn_pressure_architecture(self, architecture) -> None:
+        self._nn_pressure = (self._nn_pressure[0], architecture)
+
     @state.setter
     def state(self, s: SimState) -> None:
         self.u, self.v, self.current_pressure = s.u, s.v, s.p

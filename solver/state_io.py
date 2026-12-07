@@ -169,7 +169,7 @@ class StateIO:
         if include_metadata:
             state_dict['metadata'] = {
                 'history': to_numpy(solver.history),
-                'iteration': solver.iteration,
+                'iteration': sim_state_data['iteration'],   # the iteration of the saved fields
             }
         
         # Save to file
@@ -266,6 +266,13 @@ class StateIO:
         solver.geom.center_y = jnp.array(geometry_params['center_y'])
         solver.geom.radius = jnp.array(geometry_params['radius'])
         
+        # Checkpoints from before the MAC solver check: on the MAC grid, cg and jacobi ran multigrid
+        if (simulation_params.get('grid_type') == 'mac'
+                and simulation_params.get('pressure_solver') in ('cg', 'jacobi')):
+            print(f"Note: the checkpoint selects '{simulation_params['pressure_solver']}' on the MAC grid, "
+                  f"which ran multigrid; the restored solver uses multigrid")
+            simulation_params = dict(simulation_params, pressure_solver='multigrid')
+
         # Update simulation parameters
         for key, value in simulation_params.items():
             if hasattr(solver.sim_params, key):
@@ -326,20 +333,17 @@ class StateIO:
             )
         
         # Restore history if available
+        # (the iteration comes from sim_state, the snapshot of the fields)
         if 'metadata' in state_dict:
             solver.history = state_dict['metadata']['history']
-            solver.iteration = state_dict['metadata']['iteration']
         
         # CRITICAL: Clear JIT cache to force recompilation with new state
         jax.clear_caches()
         
         # Re-initialize step JIT with new state
-        try:
-            solver._step_jit = solver.get_step_jit()
-            print("Successfully recompiled step function after state load")
-        except Exception as e:
-            print(f"Warning: Failed to recompile step function: {e}")
-            print("The simulation may still work, but performance may be degraded")
+        # A configuration that the step cannot run is an error of the restore
+        solver._step_jit = solver.get_step_jit()
+        print("Successfully recompiled step function after state load")
         
         print(f"Solver state restored successfully (solver type: {solver_type})")
         print("  Pressure reset to zero (will be recomputed on next step)")

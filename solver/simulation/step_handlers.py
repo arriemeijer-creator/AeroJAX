@@ -23,9 +23,14 @@ def _convection_args(self):
     return dict(convection_scheme=scheme, limiter=limiter)
 
 
-def _step_config(self, grid_type: str = None) -> StepConfig:
+_NO_ARCH = object()
+
+
+def _step_config(self, grid_type: str = None, nn_architecture=_NO_ARCH) -> StepConfig:
     """The static configuration of the step, from the solver settings."""
     sp = self.sim_params
+    if nn_architecture is _NO_ARCH:
+        nn_architecture = getattr(self, 'nn_pressure_architecture', None)
     if grid_type is None:
         grid_type = 'mac' if (sp.grid_type == 'mac' and MAC_AVAILABLE) else 'collocated'
     conv = _convection_args(self)
@@ -38,7 +43,7 @@ def _step_config(self, grid_type: str = None) -> StepConfig:
         slip_walls=bool(getattr(self, 'slip_walls', False)),
         nu_hyper_ratio=float(getattr(self, 'nu_hyper_ratio', 0.0)),
         convection_scheme=conv['convection_scheme'], limiter=conv['limiter'],
-        nn_architecture=getattr(self, 'nn_pressure_architecture', None))
+        nn_architecture=nn_architecture)
 
 
 def _step_values(self) -> dict:
@@ -78,18 +83,27 @@ def _step(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float) ->
     return _step_with(self, u, v, mask, dt, _step_config(self))
 
 
-def _compiled_step(self, cfg, values):
+_CACHE_LIMIT = 32          # compiled steps kept per solver (oldest removed first)
+_CONSTANT_VARIANTS = 4     # value sets per configuration with constant folding; then runtime values
+
+
+def _compiled_step(self, cfg, values, nn_model):
     """The compiled step for a static configuration and a set of physical values (cached).
 
     The physical values (nu, U_inf, dx, dy, ...) are constants in the compiled code: XLA folds them,
     which halves the step time against runtime arguments. They change only by a user action, which
     then compiles a new step. The inlet ramp changes at every startup step: during the startup it is a
     runtime argument, and after the startup (ramp = 1) a second compiled step has it as a constant.
+    When the values of one configuration change often (more than _CONSTANT_VARIANTS value sets, e.g.
+    an inlet controller), that configuration uses one compiled step with all values at runtime.
     """
-    nn_model = getattr(self, 'nn_pressure_model', None)
+    base = (cfg, self.grid.nx, self.grid.ny, id(nn_model))
+    seen = self.__dict__.setdefault('_step_value_sets', {}).setdefault(base, set())
     ramp_done = values['inlet_ramp'] == 1.0
     consts = {k: x for k, x in values.items() if k != 'inlet_ramp' or ramp_done}
-    key = (cfg, tuple(sorted(consts.items())), self.grid.nx, self.grid.ny, id(nn_model))
+    const_key = tuple(sorted(consts.items()))
+    runtime = const_key not in seen and len(seen) >= _CONSTANT_VARIANTS
+    key = base + (('runtime',) if runtime else (const_key,))
     compiled = self._jit_cache.get(key)
     if compiled is None:
         check_step_config(cfg)
@@ -97,20 +111,32 @@ def _compiled_step(self, cfg, values):
         if cfg.pressure_solver == 'multigrid' and not 0.5 <= aspect <= 2.0:
             warnings.warn(f"multigrid converges slowly on anisotropic grids (dx/dy = {aspect:.2f}); "
                           f"the fft solver is exact for any dx/dy", RuntimeWarning, stacklevel=3)
-
-        if ramp_done:
+        if runtime:
             @jax.jit
-            def jitted(u, v, mask, dt, sdf):
-                return ns_step(u, v, mask, dt, cfg=cfg, **consts, sdf=sdf, nn_pressure_model=nn_model)
+            def jitted_rt(u, v, mask, dt, sdf, vals):
+                return ns_step(u, v, mask, dt, cfg=cfg, **vals, sdf=sdf, nn_pressure_model=nn_model)
 
-            def compiled(u, v, mask, dt, sdf, inlet_ramp):
-                return jitted(u, v, mask, dt, sdf)
+            def compiled(u, v, mask, dt, sdf, vals):
+                return jitted_rt(u, v, mask, dt, sdf, vals)
         else:
-            @jax.jit
-            def compiled(u, v, mask, dt, sdf, inlet_ramp):
-                return ns_step(u, v, mask, dt, cfg=cfg, **consts, inlet_ramp=inlet_ramp, sdf=sdf,
-                               nn_pressure_model=nn_model)
+            seen.add(const_key)
+            if ramp_done:
+                @jax.jit
+                def jitted(u, v, mask, dt, sdf):
+                    return ns_step(u, v, mask, dt, cfg=cfg, **consts, sdf=sdf, nn_pressure_model=nn_model)
 
+                def compiled(u, v, mask, dt, sdf, vals):
+                    return jitted(u, v, mask, dt, sdf)
+            else:
+                @jax.jit
+                def jitted_ramp(u, v, mask, dt, sdf, inlet_ramp):
+                    return ns_step(u, v, mask, dt, cfg=cfg, **consts, inlet_ramp=inlet_ramp, sdf=sdf,
+                                   nn_pressure_model=nn_model)
+
+                def compiled(u, v, mask, dt, sdf, vals):
+                    return jitted_ramp(u, v, mask, dt, sdf, vals['inlet_ramp'])
+        while len(self._jit_cache) >= _CACHE_LIMIT:
+            self._jit_cache.pop(next(iter(self._jit_cache)))
         self._jit_cache[key] = compiled
     return compiled
 
@@ -120,14 +146,17 @@ def get_step_jit(self):
 
     The function reads the solver settings at every call (a few microseconds): the static
     configuration (StepConfig) and the physical values select a compiled step from the cache, and
-    the inlet ramp (during the startup) and the obstacle SDF are runtime arguments. Thus a setting change takes effect at
-    the next step, also when it comes before the first step.
+    the inlet ramp (during the startup) and the obstacle SDF are runtime arguments. Thus a setting
+    change takes effect at the next step, also when it comes before the first step. The NN pressure
+    model and its architecture come from one snapshot (BaselineSolver.set_nn_pressure).
     """
     def step(u, v, mask, dt):
-        cfg = _step_config(self)
+        nn_model, nn_arch = getattr(self, '_nn_pressure', (None, None))
+        cfg = _step_config(self, nn_architecture=nn_arch)
         values = _step_values(self)
         sdf = getattr(self, 'sdf', None) if cfg.grid_type == 'collocated' else None
-        return _compiled_step(self, cfg, values)(u, v, mask, dt, sdf, values['inlet_ramp'])
+        return _compiled_step(self, cfg, values, nn_model)(u, v, mask, dt, sdf, values)
 
-    _compiled_step(self, _step_config(self), _step_values(self))   # fail early for an unsupported configuration
+    nn_model, nn_arch = getattr(self, '_nn_pressure', (None, None))
+    _compiled_step(self, _step_config(self, nn_architecture=nn_arch), _step_values(self), nn_model)  # fail early
     return step

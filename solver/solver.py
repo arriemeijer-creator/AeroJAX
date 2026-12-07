@@ -31,6 +31,32 @@ except ImportError:
 __all__ = ['BaselineSolver', 'differentiable_rollout', 'design_loss', 'step_pure', 'update_dt_pure', 'CG_PRESSURE_AVAILABLE', 'FFT_PRESSURE_AVAILABLE']
 
 
+def _resolve_step_kwargs(params: dict, initial_state: SimState) -> dict:
+    """The step_pure arguments of a rollout: params['step_kwargs'], then the step_pure arguments in
+    params, then the defaults of the earlier API. differentiable_rollout and design_loss use it, so
+    they always see the same values."""
+    import inspect
+    accepted = set(inspect.signature(step_pure.__wrapped__ if hasattr(step_pure, '__wrapped__') else step_pure).parameters)
+    kwargs = dict(params.get('step_kwargs', {}))
+    kwargs.update({k: val for k, val in params.items() if k in accepted and k not in ('state', 'mask')})
+    kwargs.setdefault('sdf', None)
+    kwargs.setdefault('grid_type', initial_state.grid_type)
+    # Defaults of the earlier API (prefer params['step_kwargs'] = solver_step_kwargs(solver))
+    for name, default in (('dx', 0.01), ('dy', 0.01), ('nu', 0.003), ('U_inf', 2.0)):
+        kwargs.setdefault(name, default)
+    if kwargs.get('pressure_solver', 'fft') == 'multigrid':
+        try:
+            aspect = float(kwargs['dx']) / float(kwargs['dy'])
+        except (TypeError, jax.errors.ConcretizationTypeError):
+            aspect = 1.0   # traced spacing: no check
+        if not 0.5 <= aspect <= 2.0:
+            import warnings
+            warnings.warn(f"multigrid converges slowly on anisotropic grids (dx/dy = {aspect:.2f}); the "
+                          f"projection can leave divergence. The fft solver is exact for any dx/dy",
+                          RuntimeWarning, stacklevel=3)
+    return kwargs
+
+
 def differentiable_rollout(initial_state: SimState, mask: jnp.ndarray, params: dict, num_steps: int = 200):
     """
     Differentiable rollout using step_pure for inverse design optimization.
@@ -48,17 +74,7 @@ def differentiable_rollout(initial_state: SimState, mask: jnp.ndarray, params: d
         final_state: Final simulation state
         history: (u, v) of every step
     """
-    import inspect
-    from .pure_functions import solver_step_kwargs  # noqa: F401  (documented entry point)
-    accepted = set(inspect.signature(step_pure.__wrapped__ if hasattr(step_pure, '__wrapped__') else step_pure).parameters)
-    kwargs = dict(params.get('step_kwargs', {}))
-    kwargs.update({k: val for k, val in params.items() if k in accepted and k not in ('state', 'mask')})
-    if 'sdf' not in kwargs:
-        kwargs['sdf'] = None
-    kwargs.setdefault('grid_type', initial_state.grid_type)
-    # Defaults of the earlier API (prefer params['step_kwargs'] = solver_step_kwargs(solver))
-    for name, default in (('dx', 0.01), ('dy', 0.01), ('nu', 0.003), ('U_inf', 2.0)):
-        kwargs.setdefault(name, default)
+    kwargs = _resolve_step_kwargs(params, initial_state)
 
     def step(state, _):
         new_state = step_pure(state, mask, **kwargs)
@@ -88,8 +104,7 @@ def design_loss(params: dict, initial_state: SimState, mask: jnp.ndarray, target
     # Lift coefficient from the circulation of the final state (Kutta-Joukowski), with the
     # vorticity operator of the state's grid and the resolved step parameters
     from .metrics import compute_CL_circulation
-    resolved = dict(params.get('step_kwargs', {}))
-    resolved.update(params)
+    resolved = _resolve_step_kwargs(params, initial_state)
     dx, dy = resolved['dx'], resolved['dy']
     flow_type = resolved.get('flow_type', 'von_karman')
     if final_state.grid_type == 'mac':
@@ -99,7 +114,7 @@ def design_loss(params: dict, initial_state: SimState, mask: jnp.ndarray, target
         from .operators import vorticity, vorticity_nonperiodic
         vort_fn = vorticity if flow_type == 'taylor_green' else vorticity_nonperiodic
     vort = vort_fn(final_state.u, final_state.v, dx, dy)
-    cl = compute_CL_circulation(vort, mask, dx, dy, resolved['U_inf'], resolved.get('chord', 1.0))
+    cl = compute_CL_circulation(vort, mask, dx, dy, resolved['U_inf'], params.get('chord', 1.0))
 
     # Compute loss
     loss = (cl - target_cl)**2
