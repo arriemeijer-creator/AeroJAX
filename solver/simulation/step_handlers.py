@@ -77,21 +77,31 @@ def _step(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float) ->
 
 
 def get_step_jit(self):
-    """Get cached JIT function"""
+    """Get cached JIT function step(u, v, mask, dt) -> (u, v, p).
+
+    The compiled function binds the StepConfig and the physical values of its cache key (so it
+    cannot run with values from a later solver state). The obstacle SDF (collocated Brinkman term)
+    is an array argument that is read from the solver at every call, so an obstacle change needs
+    no recompilation and cannot use the old geometry.
+    """
     cfg = _step_config(self)
     values = _step_values(self)
-    # _step reads all of these at trace time, so all of them are part of the key
-    key = (cfg, tuple(sorted(values.items())), self.grid.nx, self.grid.ny,
-           id(getattr(self, 'nn_pressure_model', None)))
+    nn_model = getattr(self, 'nn_pressure_model', None)
+    key = (cfg, tuple(sorted(values.items())), self.grid.nx, self.grid.ny, id(nn_model))
 
     if key not in self._jit_cache:
         if cfg.grid_type == 'mac' and cfg.pressure_solver not in ('fft', 'multigrid', 'nn'):
             print(f"WARNING: the MAC grid has no '{cfg.pressure_solver}' pressure solver; "
                   f"it uses multigrid (select fft or multigrid)")
-        # A new function object per key: jax.jit caches traces by function, and the bound method
-        # self._step compares equal for every key, so a new key must not share its trace cache.
+
+        @jax.jit
+        def compiled(u, v, mask, dt, sdf):
+            return ns_step(u, v, mask, dt, cfg=cfg, **values, sdf=sdf, nn_pressure_model=nn_model)
+
         def step(u, v, mask, dt):
-            return self._step(u, v, mask, dt)
-        self._jit_cache[key] = jax.jit(step)
+            sdf = getattr(self, 'sdf', None) if cfg.grid_type == 'collocated' else None
+            return compiled(u, v, mask, dt, sdf)
+
+        self._jit_cache[key] = step
 
     return self._jit_cache[key]

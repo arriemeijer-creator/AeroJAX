@@ -85,21 +85,22 @@ def design_loss(params: dict, initial_state: SimState, mask: jnp.ndarray, target
     # Run differentiable rollout
     final_state, _ = differentiable_rollout(initial_state, mask, params, num_steps=200)
     
-    # Compute lift coefficient from final state
-    # Use existing force computation if available
-    try:
-        from .metrics import compute_forces_circulation
-        chord = params.get('chord', 3.0)
-        cl, cd = compute_forces_circulation(
-            final_state.u, final_state.v, mask, 
-            params.get('dx', 0.01), params.get('dy', 0.01),
-            params.get('U_inf', 1.0), chord
-        )
-    except ImportError:
-        # Fallback: simple momentum-based lift estimate
-        u_avg = jnp.mean(final_state.u[mask == 1])
-        cl = u_avg / params.get('U_inf', 1.0)  # Normalized lift estimate
-    
+    # Lift coefficient from the circulation of the final state (Kutta-Joukowski), with the
+    # vorticity operator of the state's grid and the resolved step parameters
+    from .metrics import compute_CL_circulation
+    resolved = dict(params.get('step_kwargs', {}))
+    resolved.update(params)
+    dx, dy = resolved['dx'], resolved['dy']
+    flow_type = resolved.get('flow_type', 'von_karman')
+    if final_state.grid_type == 'mac':
+        from .operators_mac import vorticity_staggered, vorticity_nonperiodic_staggered
+        vort_fn = vorticity_staggered if flow_type == 'taylor_green' else vorticity_nonperiodic_staggered
+    else:
+        from .operators import vorticity, vorticity_nonperiodic
+        vort_fn = vorticity if flow_type == 'taylor_green' else vorticity_nonperiodic
+    vort = vort_fn(final_state.u, final_state.v, dx, dy)
+    cl = compute_CL_circulation(vort, mask, dx, dy, resolved['U_inf'], resolved.get('chord', 1.0))
+
     # Compute loss
     loss = (cl - target_cl)**2
     return loss

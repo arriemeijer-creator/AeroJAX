@@ -75,7 +75,7 @@ def apply_flow_type(self, flow_type: str):
     else:
         self._initialize_von_karman_flow()
     
-    self._step_jit = jax.jit(self._step)
+    self._step_jit = self.get_step_jit()
     
     # Use appropriate divergence function based on flow type
     from ..operators import vorticity_nonperiodic, divergence_nonperiodic, vorticity, divergence
@@ -149,17 +149,34 @@ def set_obstacle_type(self, obstacle_type: str, **kwargs):
     self._step_jit = self.get_step_jit()
     
     # Reset boundary conditions for von_karman flow
-    if self.sim_params.flow_type == 'von_karman':
-        self.u = self.u.at[0, :].set(self.flow.U_inf)
-        self.v = self.v.at[0, :].set(0.0)
-        self.u = self.u.at[-1, :].set(self.u.at[-2, :].get())
-        self.v = self.v.at[-1, :].set(self.v.at[-2, :].get())
-        self.u = self.u.at[:, 0].set(0.0)
-        self.u = self.u.at[:, -1].set(0.0)
-        self.v = self.v.at[:, 0].set(0.0)
-        self.v = self.v.at[:, -1].set(0.0)
+    _reset_channel_boundaries(self)
     
     print(f"Obstacle type set to {obstacle_type}")
+
+
+def _reset_channel_boundaries(self):
+    """Boundary values of the von Karman channel after a mask change.
+
+    MAC grid: only the prescribed normal faces (inlet u over the full height, wall v) and the outlet
+    copy, as in the step (solver/pure_functions/ns_step.py); the tangential samples in the wall
+    rows stay unknowns. Collocated grid: the former reset (no-slip rows).
+    """
+    if self.sim_params.flow_type != 'von_karman':
+        return
+    if getattr(self.sim_params, 'grid_type', 'collocated') == 'mac':
+        self.u = self.u.at[0, :].set(self.flow.U_inf)
+        self.u = self.u.at[-1, :].set(self.u[-2, :])
+        self.v = self.v.at[:, 0].set(0.0)
+        self.v = self.v.at[:, -1].set(0.0)
+        return
+    self.u = self.u.at[0, :].set(self.flow.U_inf)
+    self.v = self.v.at[0, :].set(0.0)
+    self.u = self.u.at[-1, :].set(self.u.at[-2, :].get())
+    self.v = self.v.at[-1, :].set(self.v.at[-2, :].get())
+    self.u = self.u.at[:, 0].set(0.0)
+    self.u = self.u.at[:, -1].set(0.0)
+    self.v = self.v.at[:, 0].set(0.0)
+    self.v = self.v.at[:, -1].set(0.0)
 
 
 def update_naca_angle(self, angle_of_attack: float, recompute: bool = True, clear_cache: bool = False):
@@ -191,15 +208,7 @@ def update_naca_angle(self, angle_of_attack: float, recompute: bool = True, clea
             self.u = self.u * self.mask
             self.v = self.v * self.mask
     
-    if self.sim_params.flow_type == 'von_karman':
-        self.u = self.u.at[0, :].set(self.flow.U_inf)
-        self.v = self.v.at[0, :].set(0.0)
-        self.u = self.u.at[-1, :].set(self.u.at[-2, :].get())
-        self.v = self.v.at[-1, :].set(self.v.at[-2, :].get())
-        self.u = self.u.at[:, 0].set(0.0)
-        self.u = self.u.at[:, -1].set(0.0)
-        self.v = self.v.at[:, 0].set(0.0)
-        self.v = self.v.at[:, -1].set(0.0)
+    _reset_channel_boundaries(self)
 
 
 def inject_dye(self, x_pos: float, y_pos: float, amount: float = 0.5):

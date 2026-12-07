@@ -149,6 +149,29 @@ rho = 1.0  # Fluid density
 
 
 class BaselineSolver:
+    @property
+    def state(self) -> SimState:
+        """SimState snapshot of the live fields. The step updates self.u, self.v, self.iteration, ...
+        directly, so a stored SimState would go stale (checkpoints saved the initial fields)."""
+        ctrl = getattr(self, 'dt_controller', None)
+        return SimState(
+            u=self.u, v=self.v, p=self.current_pressure,
+            u_prev=self.u_prev, v_prev=self.v_prev, c=self.c,
+            dt=self.dt, iteration=self.iteration,
+            grid_type=self.sim_params.grid_type,
+            integral=ctrl.integral if ctrl else 0.0,
+            prev_error=ctrl.prev_error if ctrl else 0.0
+        )
+
+    @state.setter
+    def state(self, s: SimState) -> None:
+        self.u, self.v, self.current_pressure = s.u, s.v, s.p
+        self.u_prev, self.v_prev, self.c = s.u_prev, s.v_prev, s.c
+        self.dt, self.iteration = s.dt, s.iteration
+        ctrl = getattr(self, 'dt_controller', None)
+        if ctrl is not None:
+            ctrl.integral, ctrl.prev_error = s.integral, s.prev_error
+
     """Main Navier-Stokes solver class"""
     
     def __init__(self,
@@ -390,14 +413,7 @@ class BaselineSolver:
                 'boundary_conditions': []
             })
         
-        self.state = SimState(
-            u=self.u, v=self.v, p=self.current_pressure,
-            u_prev=self.u_prev, v_prev=self.v_prev, c=self.c,
-            dt=self.dt, iteration=self.iteration,
-            grid_type=self.sim_params.grid_type,
-            integral=self.dt_controller.integral if self.dt_controller else 0.0,
-            prev_error=self.dt_controller.prev_error if self.dt_controller else 0.0
-        )
+        # self.state is a property: a SimState snapshot of the live fields (see below)
         
         # Initialize neural network pressure model if requested
         self.nn_pressure_model = None

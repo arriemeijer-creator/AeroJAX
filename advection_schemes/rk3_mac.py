@@ -542,6 +542,14 @@ def rk_step_unified_mac(u: jnp.ndarray, v: jnp.ndarray, dt: float, nu: float,
 
         if nu_hyper_ratio > 0:
             nu_hyper = nu * nu_hyper_ratio * (dx * dy)
+            if walled:
+                # Auxiliary condition of the fourth-order term: Laplacian = 0 on the prescribed normal
+                # faces (the edge-padded value there is not a physical Laplacian)
+                lap_u = lap_u.at[0, :].set(0.0)
+                if cavity:
+                    lap_u = lap_u.at[-1, :].set(0.0)
+                lap_v = lap_v.at[:, 0].set(0.0)
+                lap_v = lap_v.at[:, -1].set(0.0)
             biharmonic_u = laplacian_face(lap_u, 0, lift=False)
             biharmonic_v = laplacian_face(lap_v, 1, lift=False)
             rhs_u = rhs_u - nu_hyper * biharmonic_u

@@ -583,6 +583,13 @@ class FlowManager:
         # Recreate _step_jit to ensure it exists for next step
         self.solver._step_jit = self.solver.get_step_jit()
 
+    def _selected_slip_walls(self) -> bool:
+        """The wall type selected in the GUI (Slip Walls checkbox); the solver default otherwise."""
+        cb = getattr(getattr(self, 'control_panel', None), 'slip_walls_checkbox', None)
+        if cb is not None:
+            return bool(cb.isChecked())
+        return bool(getattr(self.solver, 'slip_walls', False))
+
     def apply_wall_boundary_condition(self, is_slip: bool) -> None:
         """Apply wall boundary condition change (slip vs no-slip)."""
         self.solver.slip_walls = is_slip

@@ -101,14 +101,14 @@ def step_for_visualization(self, compute_vorticity: bool = True, compute_diverge
     # Compute vorticity for visualization
     if compute_vorticity:
         if self.sim_params.grid_type == 'mac' and MAC_OPERATORS_AVAILABLE:
-            if self.sim_params.flow_type == 'von_karman':
+            if self.sim_params.flow_type != 'taylor_green':  # walls: channel and cavity
                 from solver.operators_mac import vorticity_nonperiodic_staggered
                 vort = vorticity_nonperiodic_staggered(self.u, self.v, self.grid.dx, self.grid.dy)
             else:
                 from solver.operators_mac import vorticity_staggered
                 vort = vorticity_staggered(self.u, self.v, self.grid.dx, self.grid.dy)
         else:
-            if self.sim_params.flow_type == 'von_karman':
+            if self.sim_params.flow_type != 'taylor_green':  # walls: channel and cavity
                 vort = vorticity_nonperiodic(self.u, self.v, self.grid.dx, self.grid.dy)
             else:
                 vort = vorticity(self.u, self.v, self.grid.dx, self.grid.dy)

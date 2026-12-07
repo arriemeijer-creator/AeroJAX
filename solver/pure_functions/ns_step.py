@@ -46,17 +46,18 @@ except ImportError:
     poisson_multigrid = None
     poisson_jacobi = None
 
-try:
-    from advection_schemes.rk3_mac import rk_step_unified_mac
-    from solver.operators_mac import (
-        divergence_staggered, divergence_nonperiodic_staggered,
-        grad_x_nonperiodic_staggered, grad_y_nonperiodic_staggered,
-        grad_x_periodic_staggered, grad_y_periodic_staggered,
-        interpolate_to_cell_center
-    )
-    MAC_AVAILABLE = MAC_PRESSURE_AVAILABLE
-except ImportError:
-    MAC_AVAILABLE = False
+# The MAC kernel and operators are imported at first use (see _mac_modules): advection_schemes.rk3_mac
+# imports solver.operators_mac, which initializes the solver package, which imports this module. An
+# import at module level here can therefore run before rk3_mac is complete and fail for the process.
+import importlib.util as _ilu
+MAC_AVAILABLE = (MAC_PRESSURE_AVAILABLE and _ilu.find_spec('advection_schemes.rk3_mac') is not None
+                 and _ilu.find_spec('solver.operators_mac') is not None)
+
+
+def _mac_modules():
+    from advection_schemes import rk3_mac
+    from solver import operators_mac
+    return rk3_mac, operators_mac
 
 from advection_schemes.rk3_simple_new import rk_step_unified
 
@@ -121,8 +122,7 @@ def _step_collocated(u, v, mask, dt, cfg, nu, U_inf, dx, dy, brinkman_eta, smago
     """Single time step using projection method for collocated grid"""
     flow_type = cfg.flow_type
 
-    # Compute SGS eddy viscosity
-    nu_total = nu
+    # Compute SGS eddy viscosity (the RK kernel adds nu_sgs to the molecular nu)
     nu_sgs = None
     if cfg.use_les:
         delta = (dx * dy) ** 0.5  # Filter width for LES
@@ -130,7 +130,6 @@ def _step_collocated(u, v, mask, dt, cfg, nu, U_inf, dx, dy, brinkman_eta, smago
             nu_sgs, _ = dynamic_smagorinsky(u, v, dx, dy, delta)
         else:
             nu_sgs = constant_smagorinsky(u, v, dx, dy, delta, smagorinsky_constant)
-        nu_total = nu + nu_sgs
 
     def project(u_star, v_star, h):
         """Pressure solve, correction u - h grad p and boundary conditions."""
@@ -204,7 +203,7 @@ def _step_collocated(u, v, mask, dt, cfg, nu, U_inf, dx, dy, brinkman_eta, smago
 
         return u_corr, v_corr, p
 
-    out = rk_step_unified(u, v, dt, nu_total, dx, dy, mask, sdf=sdf,
+    out = rk_step_unified(u, v, dt, nu, dx, dy, mask, sdf=sdf,
                           U_inf=U_inf, nu_sgs=nu_sgs,
                           nu_hyper_ratio=cfg.nu_hyper_ratio,
                           slip_walls=cfg.slip_walls,
@@ -224,6 +223,12 @@ def _step_mac(u, v, mask, dt, cfg, nu, U_inf, dx, dy, brinkman_eta, smagorinsky_
               inlet_ramp, nn_pressure_model):
     """Single time step using projection method for MAC staggered grid"""
     flow_type = cfg.flow_type
+    rk3_mac, ops = _mac_modules()
+    rk_step_unified_mac = rk3_mac.rk_step_unified_mac
+    interpolate_to_cell_center = ops.interpolate_to_cell_center
+    divergence_staggered, divergence_nonperiodic_staggered = ops.divergence_staggered, ops.divergence_nonperiodic_staggered
+    grad_x_nonperiodic_staggered, grad_y_nonperiodic_staggered = ops.grad_x_nonperiodic_staggered, ops.grad_y_nonperiodic_staggered
+    grad_x_periodic_staggered, grad_y_periodic_staggered = ops.grad_x_periodic_staggered, ops.grad_y_periodic_staggered
 
     # Compute SGS eddy viscosity
     nu_sgs_field = None
@@ -294,6 +299,8 @@ def _step_mac(u, v, mask, dt, cfg, nu, U_inf, dx, dy, brinkman_eta, smagorinsky_
         if channel_bc:
             # Outlet: zero-gradient copy. It changes only the divergence of the last cell column,
             # where the pressure is the Dirichlet value p = 0 and the constraint does not apply.
+            # An outlet u from discrete continuity removes that divergence, but it lets reverse flow
+            # grow at the outlet: the stage projection then fails at Re 1e4 and 1e5 (cylinder, N20).
             u_corr = u_corr.at[-1, :].set(u_corr[-2, :])
             v_corr = v_corr.at[-1, :].set(v_corr[-2, :])
         elif flow_type == 'taylor_green':

@@ -19,7 +19,7 @@ from advection_schemes.convection import resolve_scheme
 @jax.jit(static_argnames=['flow_type', 'advection_scheme', 'pressure_solver', 'les_model', 'limiter', 'use_les',
                           'v_cycles', 'fast_mode', 'grid_type', 'verbose', 'convection_scheme', 'stage_projection',
                           'slip_walls', 'nu_hyper_ratio', 'pressure_max_iter', 'pressure_tolerance', 'nn_architecture',
-                          'nn_pressure_model'])
+                          'nn_pressure_model', 'adaptive_dt'])
 def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx: float, dy: float,
               nu: float, U_inf: float, use_les: bool = False,
               smagorinsky_constant: float = 0.1, weno_epsilon: float = 1e-6,

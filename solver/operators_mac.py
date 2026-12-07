@@ -103,10 +103,11 @@ def vorticity_nonperiodic_staggered(u: jnp.ndarray, v: jnp.ndarray, dx: float, d
     # Interpolate u to cell centers
     u_center = 0.5 * (u[1:, :] + u[:-1, :])
     v_center = 0.5 * (v[:, 1:] + v[:, :-1])
-    # Curl dv/dx - du/dy (edge padding gives one-sided differences at the boundaries)
-    v_padded = jnp.pad(v_center, ((1, 1), (0, 0)), mode='edge')
+    # Curl dv/dx - du/dy. Linear extrapolation to the ghost cells (odd reflection, 2 f_0 - f_1)
+    # gives the full one-sided difference (f_1 - f_0)/h at the boundary cells.
+    v_padded = jnp.pad(v_center, ((1, 1), (0, 0)), mode='reflect', reflect_type='odd')
     dv_dx = (v_padded[2:, :] - v_padded[:-2, :]) / (2.0 * dx)
-    u_padded = jnp.pad(u_center, ((0, 0), (1, 1)), mode='edge')
+    u_padded = jnp.pad(u_center, ((0, 0), (1, 1)), mode='reflect', reflect_type='odd')
     du_dy = (u_padded[:, 2:] - u_padded[:, :-2]) / (2.0 * dy)
     
     return dv_dx - du_dy

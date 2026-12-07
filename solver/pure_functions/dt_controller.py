@@ -16,9 +16,9 @@ def update_dt_pure(dt: float, div_max: float, integral: float, prev_error: float
     # Safeguard against invalid divergence values
     div_is_valid = jnp.isfinite(div_max) & (div_max >= 0)
     
-    # Re-dependent dt_max clamping (relaxed)
-    if Re is not None and Re > 10000:
-        dt_max = jnp.minimum(dt_max, 0.008 * (10000.0 / Re))
+    # Re-dependent dt_max clamping (relaxed); Re and eta_max may be traced, so use jnp.where
+    if Re is not None:
+        dt_max = jnp.where(Re > 10000, jnp.minimum(dt_max, 0.008 * (10000.0 / Re)), dt_max)
     
     # If divergence is invalid, reduce timestep conservatively
     def handle_invalid_div():
@@ -39,13 +39,13 @@ def update_dt_pure(dt: float, div_max: float, integral: float, prev_error: float
         new_dt = dt * factor
         
         # Brinkman stiffness limiter
-        if eta_max is not None and eta_max > 0:
+        if eta_max is not None:
             rho = 1.0
             C_safety = 0.5
             dt_brinkman_limit = C_safety * (rho / (eta_max + 1e-8))
-            new_dt = jnp.minimum(new_dt, dt_brinkman_limit)
+            new_dt = jnp.where(eta_max > 0, jnp.minimum(new_dt, dt_brinkman_limit), new_dt)
         
         new_dt = jnp.maximum(dt_min, jnp.minimum(dt_max, new_dt))
         return new_dt, integral_new, error
     
-    return jnp.lax.cond(div_is_valid, handle_valid_div, handle_invalid_div)
+    return jax.lax.cond(div_is_valid, handle_valid_div, handle_invalid_div)

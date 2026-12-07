@@ -742,7 +742,7 @@ class ParameterHandlers:
             # Recompile solver (handle different solver types)
             if hasattr(self.solver, '_step'):
                 # Baseline solver
-                self.solver._step_jit = jax.jit(self.solver._step)
+                self.solver._step_jit = self.solver.get_step_jit()
             elif hasattr(self.solver, 'get_step_jit'):
                 # LBM solver
                 self.solver._step_jit = self.solver.get_step_jit()
@@ -1260,8 +1260,8 @@ class ParameterHandlers:
                     sim_params=current_sim_params,
                     dt=current_dt
                 )
-                # Keep the wall type of the old solver (the GUI checkbox state)
-                new_solver.slip_walls = getattr(self.solver, 'slip_walls', False)
+                # Keep the selected wall type (the GUI checkbox; the old solver can be an LBM solver)
+                new_solver.slip_walls = self._selected_slip_walls()
                 new_solver._step_jit = new_solver.get_step_jit()
                 print("Created Navier-Stokes solver")
             

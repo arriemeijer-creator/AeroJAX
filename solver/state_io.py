@@ -296,7 +296,8 @@ class StateIO:
         
         # Restore BaselineSolver-specific state
         if solver_type == 'baseline':
-            solver.slip_walls = state_dict['slip_walls']
+            # Checkpoints without the field: the default no-slip walls
+            solver.slip_walls = state_dict.get('slip_walls', False)
             solver.nu_hyper_ratio = state_dict['nu_hyper_ratio']
             solver.enable_scalar_update = state_dict['enable_scalar_update']
             solver.compute_airfoil_metrics = state_dict['compute_airfoil_metrics']
