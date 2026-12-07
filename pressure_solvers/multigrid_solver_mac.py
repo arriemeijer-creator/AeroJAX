@@ -270,7 +270,9 @@ def poisson_multigrid_mac(rhs: jnp.ndarray, mask: jnp.ndarray, dx: float, dy: fl
         done = jnp.sqrt(jnp.sum(residual(p, b, 0) ** 2)) <= tol
         return (p, done), None
 
-    (p, _), _ = jax.lax.scan(cycle, (jnp.zeros_like(b), b_norm == 0), None, length=v_cycles)
+    # The first V-cycle always runs: it is linear in b, so reverse-mode autodiff sees the pressure
+    # response also at b = 0 (a divergence-free state), where the early stop would give no derivative.
+    (p, _), _ = jax.lax.scan(cycle, (jnp.zeros_like(b), jnp.asarray(False)), None, length=v_cycles)
     if singular:
         p = p - jnp.mean(p)
     return p

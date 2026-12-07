@@ -56,9 +56,9 @@ def differentiable_rollout(initial_state: SimState, mask: jnp.ndarray, params: d
     if 'sdf' not in kwargs:
         kwargs['sdf'] = None
     kwargs.setdefault('grid_type', initial_state.grid_type)
-    for name in ('dx', 'dy', 'nu', 'U_inf'):
-        if name not in kwargs:
-            raise ValueError(f"differentiable_rollout: params needs '{name}' (or params['step_kwargs'])")
+    # Defaults of the earlier API (prefer params['step_kwargs'] = solver_step_kwargs(solver))
+    for name, default in (('dx', 0.01), ('dy', 0.01), ('nu', 0.003), ('U_inf', 2.0)):
+        kwargs.setdefault(name, default)
 
     def step(state, _):
         new_state = step_pure(state, mask, **kwargs)

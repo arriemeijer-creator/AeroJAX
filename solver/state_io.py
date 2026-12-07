@@ -51,18 +51,20 @@ class StateIO:
         
         # Check solver type and extract state accordingly
         if hasattr(solver, 'state'):
-            # BaselineSolver has a state attribute
+            # BaselineSolver: one snapshot of the live fields, so that all fields come from the same
+            # step (call save_state between steps, not while a step updates the solver)
+            st = solver.state
             sim_state_data = {
-                'u': to_numpy(solver.state.u),
-                'v': to_numpy(solver.state.v),
-                'c': to_numpy(solver.state.c),
-                'u_prev': to_numpy(solver.state.u_prev),
-                'v_prev': to_numpy(solver.state.v_prev),
-                'dt': float(solver.state.dt),
-                'iteration': int(solver.state.iteration),
-                'grid_type': solver.state.grid_type,
-                'integral': float(solver.state.integral),
-                'prev_error': float(solver.state.prev_error),
+                'u': to_numpy(st.u),
+                'v': to_numpy(st.v),
+                'c': to_numpy(st.c),
+                'u_prev': to_numpy(st.u_prev),
+                'v_prev': to_numpy(st.v_prev),
+                'dt': float(st.dt),
+                'iteration': int(st.iteration),
+                'grid_type': st.grid_type,
+                'integral': float(st.integral),
+                'prev_error': float(st.prev_error),
             }
             solver_type = 'baseline'
         else:

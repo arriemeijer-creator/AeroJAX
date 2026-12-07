@@ -6,11 +6,13 @@ step_pure_profiled). These methods only collect the solver settings into a StepC
 compiled steps in a cache.
 """
 
+import warnings
+
 import jax
 import jax.numpy as jnp
 from typing import Tuple
 
-from ..pure_functions.ns_step import StepConfig, ns_step, MAC_AVAILABLE
+from ..pure_functions.ns_step import StepConfig, ns_step, check_step_config, MAC_AVAILABLE
 
 
 def _convection_args(self):
@@ -76,32 +78,56 @@ def _step(self, u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt: float) ->
     return _step_with(self, u, v, mask, dt, _step_config(self))
 
 
-def get_step_jit(self):
-    """Get cached JIT function step(u, v, mask, dt) -> (u, v, p).
+def _compiled_step(self, cfg, values):
+    """The compiled step for a static configuration and a set of physical values (cached).
 
-    The compiled function binds the StepConfig and the physical values of its cache key (so it
-    cannot run with values from a later solver state). The obstacle SDF (collocated Brinkman term)
-    is an array argument that is read from the solver at every call, so an obstacle change needs
-    no recompilation and cannot use the old geometry.
+    The physical values (nu, U_inf, dx, dy, ...) are constants in the compiled code: XLA folds them,
+    which halves the step time against runtime arguments. They change only by a user action, which
+    then compiles a new step. The inlet ramp changes at every startup step: during the startup it is a
+    runtime argument, and after the startup (ramp = 1) a second compiled step has it as a constant.
     """
-    cfg = _step_config(self)
-    values = _step_values(self)
     nn_model = getattr(self, 'nn_pressure_model', None)
-    key = (cfg, tuple(sorted(values.items())), self.grid.nx, self.grid.ny, id(nn_model))
+    ramp_done = values['inlet_ramp'] == 1.0
+    consts = {k: x for k, x in values.items() if k != 'inlet_ramp' or ramp_done}
+    key = (cfg, tuple(sorted(consts.items())), self.grid.nx, self.grid.ny, id(nn_model))
+    compiled = self._jit_cache.get(key)
+    if compiled is None:
+        check_step_config(cfg)
+        aspect = float(self.grid.dx) / float(self.grid.dy)
+        if cfg.pressure_solver == 'multigrid' and not 0.5 <= aspect <= 2.0:
+            warnings.warn(f"multigrid converges slowly on anisotropic grids (dx/dy = {aspect:.2f}); "
+                          f"the fft solver is exact for any dx/dy", RuntimeWarning, stacklevel=3)
 
-    if key not in self._jit_cache:
-        if cfg.grid_type == 'mac' and cfg.pressure_solver not in ('fft', 'multigrid', 'nn'):
-            print(f"WARNING: the MAC grid has no '{cfg.pressure_solver}' pressure solver; "
-                  f"it uses multigrid (select fft or multigrid)")
+        if ramp_done:
+            @jax.jit
+            def jitted(u, v, mask, dt, sdf):
+                return ns_step(u, v, mask, dt, cfg=cfg, **consts, sdf=sdf, nn_pressure_model=nn_model)
 
-        @jax.jit
-        def compiled(u, v, mask, dt, sdf):
-            return ns_step(u, v, mask, dt, cfg=cfg, **values, sdf=sdf, nn_pressure_model=nn_model)
+            def compiled(u, v, mask, dt, sdf, inlet_ramp):
+                return jitted(u, v, mask, dt, sdf)
+        else:
+            @jax.jit
+            def compiled(u, v, mask, dt, sdf, inlet_ramp):
+                return ns_step(u, v, mask, dt, cfg=cfg, **consts, inlet_ramp=inlet_ramp, sdf=sdf,
+                               nn_pressure_model=nn_model)
 
-        def step(u, v, mask, dt):
-            sdf = getattr(self, 'sdf', None) if cfg.grid_type == 'collocated' else None
-            return compiled(u, v, mask, dt, sdf)
+        self._jit_cache[key] = compiled
+    return compiled
 
-        self._jit_cache[key] = step
 
-    return self._jit_cache[key]
+def get_step_jit(self):
+    """Get the step function step(u, v, mask, dt) -> (u, v, p).
+
+    The function reads the solver settings at every call (a few microseconds): the static
+    configuration (StepConfig) and the physical values select a compiled step from the cache, and
+    the inlet ramp (during the startup) and the obstacle SDF are runtime arguments. Thus a setting change takes effect at
+    the next step, also when it comes before the first step.
+    """
+    def step(u, v, mask, dt):
+        cfg = _step_config(self)
+        values = _step_values(self)
+        sdf = getattr(self, 'sdf', None) if cfg.grid_type == 'collocated' else None
+        return _compiled_step(self, cfg, values)(u, v, mask, dt, sdf, values['inlet_ramp'])
+
+    _compiled_step(self, _step_config(self), _step_values(self))   # fail early for an unsupported configuration
+    return step

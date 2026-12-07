@@ -54,6 +54,16 @@ MAC_AVAILABLE = (MAC_PRESSURE_AVAILABLE and _ilu.find_spec('advection_schemes.rk
                  and _ilu.find_spec('solver.operators_mac') is not None)
 
 
+MAC_PRESSURE_SOLVERS = ('fft', 'multigrid', 'nn')
+
+
+def check_step_config(cfg: 'StepConfig') -> None:
+    """Reject a configuration that the step cannot run as specified (no silent solver change)."""
+    if cfg.grid_type == 'mac' and cfg.pressure_solver not in MAC_PRESSURE_SOLVERS:
+        raise ValueError(f"The MAC grid has no '{cfg.pressure_solver}' pressure solver. "
+                         f"Select fft or multigrid, or use the collocated grid.")
+
+
 def _mac_modules():
     from advection_schemes import rk3_mac
     from solver import operators_mac
@@ -101,6 +111,7 @@ def ns_step(u: jnp.ndarray, v: jnp.ndarray, mask: jnp.ndarray, dt, *, cfg: StepC
 
     inlet_ramp: factor on U_inf for the von Karman inlet (startup ramp; 1.0 = no ramp).
     """
+    check_step_config(cfg)
     if cfg.grid_type == 'mac':
         if not MAC_AVAILABLE:
             raise RuntimeError("grid_type='mac' needs advection_schemes.rk3_mac and the MAC pressure solvers")
@@ -154,7 +165,8 @@ def _step_collocated(u, v, mask, dt, cfg, nu, U_inf, dx, dy, brinkman_eta, smago
             # Direct DCT/FFT solve (exact, also with obstacles)
             p = poisson_fft_solve(rhs, mask, dx, dy, flow_type=flow_type)
         else:
-            p = poisson_multigrid(rhs, mask, dx, dy, v_cycles=cfg.multigrid_v_cycles, flow_type=flow_type)
+            p = poisson_multigrid(rhs, mask, dx, dy, v_cycles=cfg.multigrid_v_cycles,
+                                  tolerance=cfg.pressure_tolerance, flow_type=flow_type)
 
         # Pressure correction
         if flow_type == 'von_karman':
@@ -281,7 +293,8 @@ def _step_mac(u, v, mask, dt, cfg, nu, U_inf, dx, dy, brinkman_eta, smagorinsky_
             # Laplacian, thus the cells become divergence-free to round-off.
             p = poisson_fft_solve(rhs, mask, dx, dy, flow_type=flow_type)
         else:
-            p = poisson_multigrid_mac(rhs, mask, dx, dy, v_cycles=cfg.multigrid_v_cycles, flow_type=flow_type)
+            p = poisson_multigrid_mac(rhs, mask, dx, dy, v_cycles=cfg.multigrid_v_cycles,
+                                  tolerance=cfg.pressure_tolerance, flow_type=flow_type)
 
         # Pressure correction
         if flow_type == 'von_karman' or flow_type == 'lid_driven_cavity':

@@ -262,6 +262,13 @@ class ParameterHandlers:
             return
         
         logger.info(f"Changing grid type from {current_grid_type} to {new_grid_type}")
+
+        # The MAC grid has only the fft and multigrid solvers (and nn)
+        from solver.pure_functions.ns_step import MAC_PRESSURE_SOLVERS
+        if new_grid_type == 'mac' and self.solver.sim_params.pressure_solver not in MAC_PRESSURE_SOLVERS:
+            logger.info(f"The MAC grid has no '{self.solver.sim_params.pressure_solver}' pressure solver: using fft")
+            self.solver.sim_params.pressure_solver = 'fft'
+            self.control_panel.pressure_solver_combo.setCurrentText('fft')
         
         self.refresh_timer.stop()
         self.sim_controller.stop_simulation()
@@ -1033,6 +1040,17 @@ class ParameterHandlers:
         """Update pressure solver settings."""
         # Store new settings before reset
         pressure_solver = self.control_panel.pressure_solver_combo.currentText()
+
+        # The MAC grid has only the fft and multigrid solvers (and nn): keep the current solver
+        from solver.pure_functions.ns_step import MAC_PRESSURE_SOLVERS
+        if self.solver.sim_params.grid_type == 'mac' and pressure_solver not in MAC_PRESSURE_SOLVERS:
+            from PyQt6.QtWidgets import QMessageBox
+            current = self.solver.sim_params.pressure_solver
+            QMessageBox.warning(self, "Pressure solver",
+                                f"The MAC grid has no '{pressure_solver}' pressure solver. "
+                                f"Select fft or multigrid, or change to the collocated grid.")
+            self.control_panel.pressure_solver_combo.setCurrentText(current)
+            return
 
         # Check if CG is available when selected - NO FALLBACK
         if pressure_solver == 'cg':

@@ -34,7 +34,7 @@ def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx
               v_cycles: int = 5,
               fast_mode: bool = False,
               brinkman_eta: float = 0.01,
-              grid_type: str = 'mac',
+              grid_type: Optional[str] = None,
               verbose: bool = False,
               nn_pressure_model=None,
               convection_scheme: str = 'tvd',
@@ -46,8 +46,8 @@ def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx
               nn_architecture: Optional[str] = None) -> SimState:
     """Pure JAX-compatible step function that accepts and returns SimState
 
-    The defaults are the validated configuration of BaselineSolver (MAC grid, fft pressure, tvd
-    convection, no-slip walls). Use solver_step_kwargs(solver) to get the arguments that reproduce
+    The defaults are the validated configuration of BaselineSolver (fft pressure, tvd convection,
+    no-slip walls); the grid type comes from state.grid_type unless grid_type is given. Use solver_step_kwargs(solver) to get the arguments that reproduce
     a BaselineSolver exactly.
 
     Args:
@@ -66,6 +66,8 @@ def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx
         Updated SimState
     """
     u, v, dt, iteration = state.u, state.v, state.dt, state.iteration
+    if grid_type is None:
+        grid_type = state.grid_type
     if state.grid_type != grid_type:
         raise ValueError(f"state.grid_type={state.grid_type!r} but grid_type={grid_type!r}")
 
@@ -92,7 +94,9 @@ def step_pure(state: SimState, mask: jnp.ndarray, sdf: Optional[jnp.ndarray], dx
                 div_new = divergence_nonperiodic(u_new, v_new, dx, dy)
             else:
                 div_new = divergence(u_new, v_new, dx, dy)
-        div_rms = jnp.sqrt(jnp.mean(div_new**2))  # RMS divergence better than max
+        # RMS divergence. The floor keeps the derivative finite at div = 0 (sqrt'(0) is infinite,
+        # which gives NaN gradients through the dt controller from a divergence-free state).
+        div_rms = jnp.sqrt(jnp.maximum(jnp.mean(div_new**2), 1e-30))
         eta_max = None
         if flow_type == 'von_karman':
             chi_max = jnp.max(1.0 - mask)
