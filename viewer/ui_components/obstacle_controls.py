@@ -966,11 +966,11 @@ class ObstacleControls(CollapsibleGroupBox):
                 tooltip_text += f"Camber position: {p*100:.0f}% chord<br>"
                 tooltip_text += f"Max thickness: {t*100:.1f}% chord"
             elif len(digits) == 5:
-                cl, p, m, t = parse_naca_5digit(designation)
+                cl, p, reflex, t = parse_naca_5digit(designation)
                 tooltip_text += f"Type: 5-digit series<br>"
                 tooltip_text += f"Design lift coeff: {cl:.2f}<br>"
                 tooltip_text += f"Camber position: {p*100:.0f}% chord<br>"
-                tooltip_text += f"Max camber: {m*10:.1f}%<br>"
+                tooltip_text += f"Mean line: {'reflexed' if reflex else 'standard'}<br>"
                 tooltip_text += f"Max thickness: {t*100:.1f}% chord"
 
             self.naca_combo.setToolTip(tooltip_text)
