@@ -335,15 +335,13 @@ class LBMSolver:
         
         # For obstacles, use the geometry module
         if self.sim_params.obstacle_type == 'naca_airfoil':
-            from obstacles.naca_airfoils import NACAParams, create_naca_mask, parse_naca_4digit, parse_naca_5digit
+            from obstacles.naca_airfoils import NACAParams, create_naca_mask
             
             # Parse NACA designation
             naca_str = self.sim_params.naca_airfoil.upper().replace('NACA', '').strip()
             if len(naca_str) == 4:
-                m, p, t = parse_naca_4digit(naca_str)
                 airfoil_type = '4-digit'
             elif len(naca_str) == 5:
-                cl, p, m, t = parse_naca_5digit(naca_str)
                 airfoil_type = '5-digit'
             else:
                 raise ValueError(f"Unsupported NACA designation: {self.sim_params.naca_airfoil}")

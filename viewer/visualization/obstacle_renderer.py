@@ -392,9 +392,8 @@ class ObstacleRenderer:
                 from obstacles.naca_airfoils import generate_naca_5digit, parse_naca_5digit
                 
                 try:
-                    cl, p, m, t = parse_naca_5digit(designation)
+                    cl, p, reflex, t = parse_naca_5digit(designation)
                     # Validate parameters to prevent NaN
-                    # p=0 is valid for reflexed 5-digit airfoils (e.g., NACA 23012)
                     if p < 0 or p > 1:
                         # Only print error once per designation
                         if self._last_naca_error_designation != designation:
@@ -402,7 +401,7 @@ class ObstacleRenderer:
                             self._last_naca_error_designation = designation
                         return
                     x_norm = np.linspace(0, 1, 100)
-                    xu, yu, xl, yl = generate_naca_5digit(jnp.array(x_norm), cl, p, m, t)
+                    xu, yu, xl, yl = generate_naca_5digit(jnp.array(x_norm), cl, p, reflex, t)
                     
                     # Convert to numpy
                     xu, yu = np.array(xu), np.array(yu)
@@ -420,7 +419,7 @@ class ObstacleRenderer:
                     if len(digits) == 4:
                         print(f"  4-digit: m={m}, p={p}, t={t}")
                     elif len(digits) == 5:
-                        print(f"  5-digit: cl={cl}, p={p}, m={m}, t={t}")
+                        print(f"  5-digit: cl={cl}, p={p}, reflex={reflex}, t={t}")
                     self._last_naca_error_designation = designation
                 return
             

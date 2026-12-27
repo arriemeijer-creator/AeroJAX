@@ -34,15 +34,13 @@ def _compute_mask(self) -> jnp.ndarray:
         return smoothed
     
     if hasattr(self.sim_params, 'obstacle_type') and self.sim_params.obstacle_type == 'naca_airfoil':
-        from obstacles.naca_airfoils import NACAParams, create_naca_mask, parse_naca_4digit, parse_naca_5digit
+        from obstacles.naca_airfoils import NACAParams, naca_distance
         
         # Parse NACA designation
         naca_str = self.sim_params.naca_airfoil.upper().replace('NACA', '').strip()
         if len(naca_str) == 4:
-            m, p, t = parse_naca_4digit(naca_str)
             airfoil_type = '4-digit'
         elif len(naca_str) == 5:
-            cl, p, m, t = parse_naca_5digit(naca_str)
             airfoil_type = '5-digit'
         else:
             raise ValueError(f"Unsupported NACA designation: {self.sim_params.naca_airfoil}")
@@ -59,15 +57,7 @@ def _compute_mask(self) -> jnp.ndarray:
         # Use user's epsilon setting from slider (eps = eps_multiplier * dx)
         epsilon = self.sim_params.eps  # User-controlled via GUI slider
         # Get SDF from NACA function, then apply unified sigmoid
-        from obstacles.naca_airfoils import naca_surface_distance
-        if airfoil_type == '4-digit':
-            sdf = naca_surface_distance(self.grid.X, self.grid.Y, naca_params.chord_length,
-                                       naca_params.angle_of_attack, naca_params.position_x,
-                                       naca_params.position_y, m, p, t)
-        else:  # 5-digit
-            sdf = naca_surface_distance(self.grid.X, self.grid.Y, naca_params.chord_length,
-                                       naca_params.angle_of_attack, naca_params.position_x,
-                                       naca_params.position_y, cl, p, m, t)
+        sdf = naca_distance(self.grid.X, self.grid.Y, naca_params)
         chi = jax.nn.sigmoid(-sdf / epsilon)  # 1 inside solid, 0 outside
         mask = 1.0 - chi  # 1 in fluid, 0 in solid
         self.sdf = sdf  # Store SDF for Brinkman penalization

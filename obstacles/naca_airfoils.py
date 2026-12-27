@@ -3,6 +3,9 @@ import jax
 from dataclasses import dataclass
 from typing import Tuple, Dict
 
+# The solver imports this name. If the import fails, set_obstacle_type ignores the airfoil parameters.
+NACA_AVAILABLE = True
+
 @dataclass
 class NACAParams:
     """Parameters for NACA airfoil generation"""
@@ -14,7 +17,7 @@ class NACAParams:
     position_y: float
 
 def parse_naca_4digit(designation: str) -> Tuple[float, float, float]:
-    """Parse NACA 4-digit designation"""
+    """Parse NACA 4-digit designation: maximum camber, its position, and thickness (fractions of the chord)"""
     # Extract just the digits from the designation
     digits = ''.join(filter(str.isdigit, designation))
     if len(digits) != 4:
@@ -23,241 +26,144 @@ def parse_naca_4digit(designation: str) -> Tuple[float, float, float]:
     m = int(digits[0]) / 100.0  # Maximum camber
     p = int(digits[1]) / 10.0   # Position of maximum camber
     t = int(digits[2:]) / 100.0 # Maximum thickness
+    if m > 0 and p == 0:
+        raise ValueError(f"NACA designation with camber but no camber position: {designation}")
     return m, p, t
 
-def parse_naca_5digit(designation: str) -> Tuple[float, float, float, float]:
-    """Parse NACA 5-digit designation"""
+# Mean lines of the 5-digit series for a design lift coefficient of 0.3 (Jacobs and Pinkerton,
+# NACA Report 537; Abbott and von Doenhoff, "Theory of Wing Sections").
+# Key: (second digit, third digit). Value: (r, k1, k2/k1). Third digit: 0 = standard, 1 = reflexed.
+NACA_5DIGIT_MEAN_LINES = {
+    (1, 0): (0.0580, 361.400, 0.0),
+    (2, 0): (0.1260, 51.640, 0.0),
+    (3, 0): (0.2025, 15.957, 0.0),
+    (4, 0): (0.2900, 6.643, 0.0),
+    (5, 0): (0.3910, 3.230, 0.0),
+    (2, 1): (0.1300, 51.990, 0.000764),
+    (3, 1): (0.2170, 15.793, 0.00677),
+    (4, 1): (0.3180, 6.520, 0.0303),
+    (5, 1): (0.4410, 3.191, 0.1355),
+}
+
+def parse_naca_5digit(designation: str) -> Tuple[float, float, int, float]:
+    """Parse NACA 5-digit designation: design lift coefficient, position of maximum camber,
+    reflex flag (0 or 1), and thickness. Example: 23012 gives (0.3, 0.15, 0, 0.12)."""
     # Extract just the digits from the designation
     digits = ''.join(filter(str.isdigit, designation))
     if len(digits) != 5:
         raise ValueError(f"Invalid 5-digit NACA designation: {designation}")
+    if (int(digits[1]), int(digits[2])) not in NACA_5DIGIT_MEAN_LINES:
+        raise ValueError(f"NACA designation without a tabulated mean line: {designation}")
     
-    cl = int(digits[:2]) / 20.0  # Design lift coefficient
-    p = int(digits[2]) / 20.0    # Position of maximum camber
-    m = int(digits[3]) / 10.0    # Maximum camber
-    t = int(digits[4:]) / 100.0  # Maximum thickness
-    return cl, p, m, t
+    cl = int(digits[0]) * 3 / 20.0  # Design lift coefficient
+    p = int(digits[1]) / 20.0       # Position of maximum camber
+    reflex = int(digits[2])         # 0 = standard mean line, 1 = reflexed mean line
+    t = int(digits[3:]) / 100.0     # Maximum thickness
+    return cl, p, reflex, t
+
+def _surfaces(x: jnp.ndarray, yc: jnp.ndarray, dyc_dx: jnp.ndarray, t: float) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Upper and lower surface: the thickness distribution, normal to the camber line"""
+    yt = 5 * t * (0.2969 * jnp.sqrt(jnp.abs(x)) - 0.1260 * x - 
+                  0.3516 * x**2 + 0.2843 * x**3 - 0.1015 * x**4)
+    theta = jnp.arctan(dyc_dx)
+    return (x - yt * jnp.sin(theta), yc + yt * jnp.cos(theta),
+            x + yt * jnp.sin(theta), yc - yt * jnp.cos(theta))
 
 @jax.jit
 def generate_naca_4digit(x: jnp.ndarray, m: float, p: float, t: float) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Generate NACA 4-digit airfoil coordinates"""
-    # Thickness distribution
-    yt = 5 * t * (0.2969 * jnp.sqrt(jnp.abs(x)) - 0.1260 * x - 
-                  0.3516 * x**2 + 0.2843 * x**3 - 0.1015 * x**4)
-    
-    # Camber line
-    yc = jnp.where(x <= p,
-                  m / p**2 * (2 * p * x - x**2),
+    # A symmetric airfoil has p = 0: no point uses the front formula, but it must stay finite
+    front = x < p
+    p_front = jnp.where(p > 0, p, 1.0)
+    yc = jnp.where(front,
+                  m / p_front**2 * (2 * p * x - x**2),
                   m / (1 - p)**2 * ((1 - 2 * p) + 2 * p * x - x**2))
-    
-    # Camber line angle
-    dyc_dx = jnp.where(x <= p,
-                      2 * m / p**2 * (p - x),
+    dyc_dx = jnp.where(front,
+                      2 * m / p_front**2 * (p - x),
                       2 * m / (1 - p)**2 * (p - x))
-    theta = jnp.arctan(dyc_dx)
-    
-    # Upper and lower surface coordinates
-    xu = x - yt * jnp.sin(theta)
-    yu = yc + yt * jnp.cos(theta)
-    xl = x + yt * jnp.sin(theta)
-    yl = yc - yt * jnp.cos(theta)
-    
-    return xu, yu, xl, yl
+    return _surfaces(x, yc, dyc_dx, t)
+
+def generate_naca_5digit(x: jnp.ndarray, cl: float, p: float, reflex: int, t: float) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Generate NACA 5-digit airfoil coordinates. The parameters are those of parse_naca_5digit;
+    p and reflex select a tabulated mean line and must be Python numbers."""
+    r, k1, k21 = NACA_5DIGIT_MEAN_LINES[(round(p * 20), int(reflex))]
+    k = k1 / 6 * cl / 0.3  # The camber is proportional to the design lift coefficient
+    tail = k21 * (1 - r)**3 + r**3
+    front = x < r
+    yc = k * (jnp.where(front, 1.0, k21) * (x - r)**3 - tail * x + r**3)
+    dyc_dx = k * (3 * jnp.where(front, 1.0, k21) * (x - r)**2 - tail)
+    return _surfaces(x, yc, dyc_dx, t)
+
+# Points on each surface of the outline. They are dense at the two edges. The largest gap between
+# the polygon and the curve is about 4e-5 chord for a thickness of 12 %, at the leading edge.
+_OUTLINE_POINTS = 129
+
+def _outline_x() -> jnp.ndarray:
+    return jnp.sin(jnp.linspace(0.0, jnp.pi / 2, _OUTLINE_POINTS))**2
 
 @jax.jit
-def generate_naca_5digit(x: jnp.ndarray, cl: float, p: float, m: float, t: float) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Generate NACA 5-digit airfoil coordinates (simplified)"""
-    # For simplicity, use modified 4-digit formula with adjusted parameters
-    # In practice, 5-digit airfoils have more complex camber lines
-    m_adj = m * 0.8  # Adjusted camber
-    # Handle p=0 case to prevent division by zero (reflexed/symmetric airfoils)
-    p_adj = jnp.where(p > 0, p * 0.8, 0.01)  # Avoid p=0 to prevent division by zero
+def _outline_distance(X: jnp.ndarray, Y: jnp.ndarray, chord_length: float, angle_of_attack: float,
+                      position_x: float, position_y: float,
+                      xu: jnp.ndarray, yu: jnp.ndarray, xl: jnp.ndarray, yl: jnp.ndarray) -> jnp.ndarray:
+    """Signed distance (negative inside) to the closed outline of an airfoil.
+    The surfaces are in chord units and go from the leading edge to the trailing edge."""
+    # Grid points in the frame of the airfoil, in chord units (positive angle = nose UP)
+    angle_rad = jnp.radians(angle_of_attack)
+    dx, dy = (X - position_x) / chord_length, (Y - position_y) / chord_length
+    xg = dx * jnp.cos(angle_rad) - dy * jnp.sin(angle_rad)
+    yg = dx * jnp.sin(angle_rad) + dy * jnp.cos(angle_rad)
     
-    return generate_naca_4digit(x, m_adj, p_adj, t)
-
-def rotate_airfoil(x: jnp.ndarray, y: jnp.ndarray, angle_deg: float) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Rotate airfoil coordinates by angle (degrees) - STANDARD CONVENTION: positive = nose UP"""
-    angle_rad = jnp.radians(angle_deg)  # NO negative sign!
-    x_rot = x * jnp.cos(angle_rad) - y * jnp.sin(angle_rad)
-    y_rot = x * jnp.sin(angle_rad) + y * jnp.cos(angle_rad)
-    return x_rot, y_rot
-
-def scale_airfoil(x: jnp.ndarray, y: jnp.ndarray, chord_length: float) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Scale airfoil to desired chord length"""
-    return x * chord_length, y * chord_length
-
-def translate_airfoil(x: jnp.ndarray, y: jnp.ndarray, pos_x: float, pos_y: float, chord_length: float) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Translate airfoil to desired position (pos_x is leading edge)"""
-    # pos_x is the leading edge position
-    return x + pos_x, y + pos_y
-
-@jax.jit
-def point_to_line_segment_distance(X: jnp.ndarray, Y: jnp.ndarray, 
-                                  x1: float, y1: float, x2: float, y2: float) -> jnp.ndarray:
-    """Vectorized point-to-line segment distance for JAX"""
-    dx, dy = x2 - x1, y2 - y1
-    line_mag_sq = dx**2 + dy**2
+    # Closed polygon: upper surface, trailing edge, lower surface. The leading edge is not repeated.
+    x1 = jnp.concatenate([xu, xl[:0:-1]])
+    y1 = jnp.concatenate([yu, yl[:0:-1]])
+    x2, y2 = jnp.roll(x1, -1), jnp.roll(y1, -1)
     
-    # Project point onto line, clamped between 0 and 1
-    u = ((X - x1) * dx + (Y - y1) * dy) / (line_mag_sq + 1e-8)
-    u = jnp.clip(u, 0, 1)
+    def distance_sq(i):
+        ex, ey = x2[i] - x1[i], y2[i] - y1[i]
+        wx, wy = xg - x1[i], yg - y1[i]
+        length_sq = ex**2 + ey**2
+        u = jnp.clip((wx * ex + wy * ey) / jnp.where(length_sq > 0, length_sq, 1.0), 0.0, 1.0)
+        return (wx - u * ex)**2 + (wy - u * ey)**2
     
-    # Distance to the closest point on segment
-    dist_sq = (x1 + u * dx - X)**2 + (y1 + u * dy - Y)**2
-    return jnp.sqrt(dist_sq)
+    def visit(carry, i):
+        best, nearest, inside = carry
+        d = distance_sq(i)
+        nearest = jnp.where(d < best, i, nearest)
+        # Each edge that a ray from the point in the direction +x crosses changes the side
+        up = y2[i] > y1[i]
+        crosses = (y1[i] <= yg) != (y2[i] <= yg)
+        left = (x2[i] - x1[i]) * (yg - y1[i]) - (y2[i] - y1[i]) * (xg - x1[i])
+        inside = inside ^ (crosses & jnp.where(up, left > 0, left < 0))
+        return (jnp.minimum(best, d), nearest, inside), None
+    
+    # The search has no derivative. The distance to the nearest edge has it.
+    start = (jnp.full_like(xg, jnp.inf), jnp.zeros(xg.shape, dtype=jnp.int32), jnp.zeros(xg.shape, dtype=bool))
+    (_, nearest, inside), _ = jax.lax.scan(visit, jax.lax.stop_gradient(start), jnp.arange(x1.size, dtype=jnp.int32))
+    d = distance_sq(nearest)
+    dist = jnp.where(d > 0, jnp.sqrt(jnp.where(d > 0, d, 1.0)), 0.0) * chord_length
+    return jnp.where(inside, -dist, dist)
 
 @jax.jit
 def naca_surface_distance(X: jnp.ndarray, Y: jnp.ndarray, chord_length: float, angle_of_attack: float,
                          position_x: float, position_y: float, m: float, p: float, t: float) -> jnp.ndarray:
-    """Compute distance to NACA 4-digit airfoil surface using analytical formula"""
-    # Transform to airfoil-local coordinates
-    # Translate
-    X_local = X - position_x
-    Y_local = Y - position_y
-    
-    # Rotate (positive angle - standard convention: positive = nose UP)
-    angle_rad = jnp.radians(angle_of_attack)
-    X_rot = X_local * jnp.cos(angle_rad) - Y_local * jnp.sin(angle_rad)
-    Y_rot = X_local * jnp.sin(angle_rad) + Y_local * jnp.cos(angle_rad)
-    
-    # Scale to normalized coordinates
-    x_norm = X_rot / chord_length
-    y_norm = Y_rot / chord_length
-    
-    # Mask for points within chord bounds
-    in_chord = (x_norm >= 0) & (x_norm <= 1)
-    
-    # Compute thickness distribution
-    # Ensure x_norm is bounded to prevent NaN in sqrt
-    x_norm_safe = jnp.clip(x_norm, 0.0, 1.0)
-    yt = 5 * t * (0.2969 * jnp.sqrt(jnp.abs(x_norm_safe)) - 0.1260 * x_norm_safe - 
-                  0.3516 * x_norm_safe**2 + 0.2843 * x_norm_safe**3 - 0.1015 * x_norm_safe**4)
-    
-    # Compute camber line
-    yc = jnp.where(x_norm <= p,
-                  m / p**2 * (2 * p * x_norm - x_norm**2),
-                  m / (1 - p)**2 * ((1 - 2 * p) + 2 * p * x_norm - x_norm**2))
-    
-    # Camber line angle
-    dyc_dx = jnp.where(x_norm <= p,
-                      2 * m / p**2 * (p - x_norm),
-                      2 * m / (1 - p)**2 * (p - x_norm))
-    theta = jnp.arctan(dyc_dx)
-    
-    # Upper and lower surface coordinates
-    xu = x_norm - yt * jnp.sin(theta)
-    yu = yc + yt * jnp.cos(theta)
-    xl = x_norm + yt * jnp.sin(theta)
-    yl = yc - yt * jnp.cos(theta)
-    
-    # Distance to upper surface
-    dist_upper = jnp.abs(y_norm - yu) * chord_length
-    
-    # Distance to lower surface  
-    dist_lower = jnp.abs(y_norm - yl) * chord_length
-    
-    # Take minimum distance to either surface
-    dist_surface = jnp.minimum(dist_upper, dist_lower)
-    
-    # For points outside chord bounds, use distance to leading/trailing edge
-    dist_leading = jnp.sqrt((X_rot)**2 + (Y_rot)**2)
-    dist_trailing = jnp.sqrt((X_rot - chord_length)**2 + (Y_rot)**2)
-    
-    # Combine distances
-    dist = jnp.where(in_chord, dist_surface, jnp.minimum(dist_leading, dist_trailing))
-    
-    # Determine inside/outside using point-in-polygon test
-    # Simplified: check if point is below upper surface and above lower surface
-    above_lower = y_norm >= yl - 0.01  # Small tolerance
-    below_upper = y_norm <= yu + 0.01  # Small tolerance
-    inside = in_chord & above_lower & below_upper
-    
-    # Create signed distance
-    sdf = jnp.where(inside, -dist, dist)
-    
-    return sdf
+    """Signed distance (negative inside) to the surface of a NACA 4-digit airfoil"""
+    return _outline_distance(X, Y, chord_length, angle_of_attack, position_x, position_y,
+                             *generate_naca_4digit(_outline_x(), m, p, t))
 
-def create_naca_mask(X: jnp.ndarray, Y: jnp.ndarray, params: NACAParams, eps: float = 0.05) -> jnp.ndarray:
-    """Create SDF mask for NACA airfoil"""
-    # Create specialized functions for each airfoil type to avoid JAX issues
+def naca_distance(X: jnp.ndarray, Y: jnp.ndarray, params: NACAParams) -> jnp.ndarray:
+    """Signed distance (negative inside) to the surface of a NACA 4-digit or 5-digit airfoil"""
     if params.airfoil_type == '4-digit':
-        return _create_naca_4digit_mask(X, Y, params.chord_length, params.angle_of_attack,
-                                       params.position_x, params.position_y, eps, params.designation)
+        surfaces = generate_naca_4digit(_outline_x(), *parse_naca_4digit(params.designation))
     elif params.airfoil_type == '5-digit':
-        return _create_naca_5digit_mask(X, Y, params.chord_length, params.angle_of_attack,
-                                       params.position_x, params.position_y, eps, params.designation)
+        surfaces = generate_naca_5digit(_outline_x(), *parse_naca_5digit(params.designation))
     else:
         raise ValueError(f"Unsupported airfoil type: {params.airfoil_type}")
+    return _outline_distance(X, Y, params.chord_length, params.angle_of_attack,
+                             params.position_x, params.position_y, *surfaces)
 
-# Create specialized functions for each airfoil type to handle static arguments
-def _create_naca_4digit_mask(X: jnp.ndarray, Y: jnp.ndarray, chord_length: float, angle_of_attack: float,
-                            position_x: float, position_y: float, eps: float, designation: str) -> jnp.ndarray:
-    """Create mask for 4-digit NACA airfoil"""
-    # Parse designation outside of JIT
-    m, p, t = parse_naca_4digit(designation)
-    
-    # JIT-compiled function with numeric parameters only
-    return _create_naca_4digit_mask_jit(X, Y, chord_length, angle_of_attack, position_x, position_y, eps, m, p, t)
-
-@jax.jit
-def _create_naca_4digit_mask_jit(X: jnp.ndarray, Y: jnp.ndarray, chord_length: float, angle_of_attack: float,
-                                position_x: float, position_y: float, eps: float, m: float, p: float, t: float) -> jnp.ndarray:
-    """JIT-compiled 4-digit mask creation"""
-    sdf = naca_surface_distance(X, Y, chord_length, angle_of_attack, position_x, position_y, m, p, t)
-    mask = jax.nn.sigmoid(sdf / eps)
-    return mask
-
-def _create_naca_5digit_mask(X: jnp.ndarray, Y: jnp.ndarray, chord_length: float, angle_of_attack: float,
-                            position_x: float, position_y: float, eps: float, designation: str) -> jnp.ndarray:
-    """Create mask for 5-digit NACA airfoil"""
-    # Parse designation outside of JIT
-    cl, p, m, t = parse_naca_5digit(designation)
-    
-    # JIT-compiled function with numeric parameters only
-    return _create_naca_5digit_mask_jit(X, Y, chord_length, angle_of_attack, position_x, position_y, eps, cl, p, m, t)
-
-def _create_naca_5digit_mask_jit(X: jnp.ndarray, Y: jnp.ndarray, chord_length: float, angle_of_attack: float,
-                                position_x: float, position_y: float, eps: float, cl: float, p: float, m: float, t: float) -> jnp.ndarray:
-    """JIT-compiled 5-digit mask creation using segment-based approach"""
-    # Generate airfoil coordinates
-    x_normalized = jnp.linspace(0, 1, 100)
-    xu, yu, xl, yl = generate_naca_5digit(x_normalized, cl, p, m, t)
-    
-    # Scale, rotate, and translate
-    xu, yu = scale_airfoil(xu, yu, chord_length)
-    xl, yl = scale_airfoil(xl, yl, chord_length)
-    
-    xu, yu = rotate_airfoil(xu, yu, angle_of_attack)
-    xl, yl = rotate_airfoil(xl, yl, angle_of_attack)
-    
-    xu, yu = translate_airfoil(xu, yu, position_x, position_y, chord_length)
-    xl, yl = translate_airfoil(xl, yl, position_x, position_y, chord_length)
-    
-    # Combine upper and lower surfaces
-    airfoil_x = jnp.concatenate([xu, xl[::-1]])
-    airfoil_y = jnp.concatenate([yu, yl[::-1]])
-    
-    # Vectorized distance computation using jax.lax.scan
-    num_segments = len(airfoil_x) - 1
-    
-    def process_segment(min_dist, idx):
-        x1, y1 = airfoil_x[idx], airfoil_y[idx]
-        x2, y2 = airfoil_x[idx+1], airfoil_y[idx+1]
-        dist = point_to_line_segment_distance(X, Y, x1, y1, x2, y2)
-        return jnp.minimum(min_dist, dist), None
-    
-    min_dist, _ = jax.lax.scan(process_segment, jnp.full_like(X, jnp.inf), jnp.arange(num_segments))
-    
-    # Point-in-polygon test
-    inside = Y < jnp.interp(X, airfoil_x, airfoil_y)
-    
-    # Create signed distance
-    sdf = jnp.where(inside, -min_dist, min_dist)
-    
-    # Smooth the mask
-    mask = jax.nn.sigmoid(sdf / eps)
-    
-    return mask
+def create_naca_mask(X: jnp.ndarray, Y: jnp.ndarray, params: NACAParams, eps: float = 0.05) -> jnp.ndarray:
+    """Create SDF mask for NACA airfoil (1 = fluid, 0 = solid)"""
+    return jax.nn.sigmoid(naca_distance(X, Y, params) / eps)
 
 # Predefined airfoil configurations
 NACA_AIRFOILS = {
