@@ -153,6 +153,21 @@ def test_mask_generator(name):
     assert np.allclose(mask, lbm, atol=1e-5)
 
 
+def test_solver_applies_the_selected_airfoil():
+    """The "Apply" button of the GUI calls set_obstacle_type with these parameters."""
+    from solver.params import FlowParams, GeometryParams, GridParams, SimulationParams
+    from solver.simulation.base_solver import BaselineSolver
+    s = BaselineSolver(GridParams(nx=96, ny=48, lx=6.0, ly=3.0), FlowParams(Re=100.0, U_inf=1.0),
+                       GeometryParams(center_x=jnp.array(1.5), center_y=jnp.array(1.5), radius=jnp.array(0.2)),
+                       SimulationParams(eps=0.01, obstacle_type='naca_airfoil', naca_airfoil='NACA 0012', naca_x=1.5, naca_y=1.5,
+                                        naca_chord=1.0, naca_angle=0.0, adaptive_dt=False), dt=0.001)
+    s.set_obstacle_type('naca_airfoil', airfoil='NACA 23012', chord=2.0, angle=5.0, x=1.0, y=1.4)
+    q = s.sim_params
+    assert (q.naca_airfoil, q.naca_chord, q.naca_angle, q.naca_x, q.naca_y) == ('NACA 23012', 2.0, 5.0, 1.0, 1.4)
+    expected = naca.create_naca_mask(s.grid.X, s.grid.Y, params('23012', 2.0, 5.0, 1.0, 1.4), q.eps)
+    assert np.allclose(np.array(s.mask), np.array(expected), atol=1e-5)
+
+
 @pytest.mark.parametrize('shape', [(0.02, 0.4, 0.12), (0.0, 0.0, 0.12)])
 def test_derivative_agrees_with_differences(shape, x64):
     X, Y = jnp.meshgrid(jnp.linspace(-0.2, 1.2, 57), jnp.linspace(-0.2, 0.21, 21), indexing='ij')

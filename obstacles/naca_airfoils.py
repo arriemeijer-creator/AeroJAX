@@ -3,6 +3,9 @@ import jax
 from dataclasses import dataclass
 from typing import Tuple, Dict
 
+# The solver imports this name. If the import fails, set_obstacle_type ignores the airfoil parameters.
+NACA_AVAILABLE = True
+
 @dataclass
 class NACAParams:
     """Parameters for NACA airfoil generation"""
